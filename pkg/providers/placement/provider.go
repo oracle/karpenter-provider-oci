@@ -83,8 +83,8 @@ func (p *DefaultProvider) PlaceInstance(ctx context.Context,
 	claim *corev1.NodeClaim, nodeClass *ociv1beta1.OCINodeClass,
 	instanceType *instancetype.OciInstanceType,
 	placeFunc func(*Proposal) error) error {
-	eligibleOfferings := instanceType.Offerings.Available().Compatible(
-		scheduling.NewNodeSelectorRequirementsWithMinValues(claim.Spec.Requirements...))
+	requirements := scheduling.NewNodeSelectorRequirementsWithMinValues(claim.Spec.Requirements...)
+	eligibleOfferings := instanceType.Offerings.Available().Compatible(requirements)
 
 	if len(eligibleOfferings) == 0 {
 		return errors.New("no compatible offering")
@@ -95,10 +95,7 @@ func (p *DefaultProvider) PlaceInstance(ctx context.Context,
 		return err
 	}
 
-	nodeClaimFdRequirement, hasFdPlacementFromNodeClaim := lo.Find(claim.Spec.Requirements,
-		func(item corev1.NodeSelectorRequirementWithMinValues) bool {
-			return item.Key == ociv1beta1.OciFaultDomain
-		})
+	allowedFds, fdConstrained := allowedFaultDomains(requirements)
 
 	proposals := lo.FlatMap(eligibleOfferings, func(item *cloudprovider.Offering, _ int) []Proposal {
 		ad := utils.ZoneLabelValueToAd(item.Zone(), p.identityProvider.GetLogicalAdPrefix())
@@ -119,14 +116,24 @@ func (p *DefaultProvider) PlaceInstance(ctx context.Context,
 			}
 		}
 
-		// this should only happen when pod need be placed in a specific fd from topology spread/affinity/node selector
-		// perspective, in this case fd should pass thru to compute in proposal
-		if hasFdPlacementFromNodeClaim {
-			proposal.Fd = &nodeClaimFdRequirement.Values[0]
+		// an fd pinned by the offering already satisfies the nodeclaim, the offering passed the compatibility
+		// check above; without an fd requirement the fd is left to compute.
+		if proposal.Fd != nil || !fdConstrained {
+			return placementDecorateFunc(proposal)
 		}
 
-		return placementDecorateFunc(proposal)
+		// one proposal per allowed fd: Propose tries the least used fd of the nodepool first, and a failed
+		// launch falls through to the next fd instead of failing the whole offering.
+		return lo.FlatMap(allowedFds, func(fd string, _ int) []Proposal {
+			fdProposal := proposal
+			fdProposal.Fd = lo.ToPtr(fd)
+			return placementDecorateFunc(fdProposal)
+		})
 	})
+
+	if len(proposals) == 0 {
+		return errors.New("no placement proposal satisfies the nodeclaim requirements")
+	}
 
 	nodePool := claim.Labels[corev1.NodePoolLabelKey]
 
@@ -159,6 +166,22 @@ func (p *DefaultProvider) PlaceInstance(ctx context.Context,
 			return nil
 		}
 	}
+}
+
+// every OCI availability domain has exactly these three fault domains.
+var faultDomains = []string{"FAULT-DOMAIN-1", "FAULT-DOMAIN-2", "FAULT-DOMAIN-3"}
+
+// allowedFaultDomains returns the fault domains the requirements allow, and whether they constrain the
+// fault domain at all. Any operator is supported, NotIn and Exists included, by testing each fault domain.
+func allowedFaultDomains(requirements scheduling.Requirements) ([]string, bool) {
+	if !requirements.Has(ociv1beta1.OciFaultDomain) {
+		return nil, false
+	}
+
+	fdRequirement := requirements.Get(ociv1beta1.OciFaultDomain)
+	return lo.Filter(faultDomains, func(fd string, _ int) bool {
+		return fdRequirement.Has(fd)
+	}), true
 }
 
 func (p *DefaultProvider) placementDecorateFunc(ctx context.Context,

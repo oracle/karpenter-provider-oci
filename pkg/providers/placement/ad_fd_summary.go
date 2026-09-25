@@ -84,8 +84,13 @@ func (a *adFdSummary) Propose(proposals []Proposal, shape string, ocpu, memoryIn
 	defer a.mutex.Unlock()
 
 	sort.Slice(proposals, func(i, j int) bool {
-		return a.instanceCountForAdFd(proposals[i].Ad, proposals[i].Fd) <
-			a.instanceCountForAdFd(proposals[j].Ad, proposals[j].Fd)
+		countI := a.instanceCountForAdFd(proposals[i].Ad, proposals[i].Fd)
+		countJ := a.instanceCountForAdFd(proposals[j].Ad, proposals[j].Fd)
+		if countI != countJ {
+			return countI < countJ
+		}
+		// without this tie-break the empty fds of one ad would all be filled before the next ad is used.
+		return a.instanceCountForAdFd(proposals[i].Ad, nil) < a.instanceCountForAdFd(proposals[j].Ad, nil)
 	})
 
 	p := proposals[0]

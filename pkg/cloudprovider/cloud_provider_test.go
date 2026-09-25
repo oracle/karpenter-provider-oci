@@ -1053,6 +1053,87 @@ var _ = Describe("CloudProvider Unit Tests", func() {
 			Expect(created.Labels[corev1.LabelInstanceTypeStable]).To(Equal(shape))
 		})
 
+		Context("with a nodeclaim allowing several fault domains", func() {
+			var (
+				placementProvider *placement.DefaultProvider
+				launches          []string
+			)
+
+			BeforeEach(func() {
+				identityProvider := lo.Must(identity.NewProvider(ctx, nodeClassClusterCompartmentID,
+					fakes.NewFakeIdentityClient()))
+				crProvider := capacityreservation.NewProvider(ctx,
+					fakes.NewFakeCapacityReservationClient(nodeClassClusterCompartmentID), nodeClassClusterCompartmentID)
+				placementProvider = lo.Must(placement.NewProvider(ctx, crProvider, nil, nil, identityProvider))
+				launches = nil
+				nodeClaim.Spec.Requirements = append(nodeClaim.Spec.Requirements, v1.NodeSelectorRequirementWithMinValues{
+					Key:      v1beta1.OciFaultDomain,
+					Operator: corev1.NodeSelectorOpIn,
+					Values:   []string{"FAULT-DOMAIN-1", "FAULT-DOMAIN-2", "FAULT-DOMAIN-3"},
+				})
+			})
+
+			launchFailingIn := func(fullFds ...string) *FakeInstanceProvider {
+				return &FakeInstanceProvider{
+					LaunchInstanceFn: func(_ context.Context, nc *v1.NodeClaim, _ *v1beta1.OCINodeClass,
+						it *instancetype.OciInstanceType, _ *image.ImageResolveResult, _ *network.NetworkResolveResult,
+						_ *kms.KmsKeyResolveResult, proposal *placement.Proposal) (*instance.InstanceInfo, error) {
+						fd := lo.FromPtr(proposal.Fd)
+						launches = append(launches, it.Shape+"/"+fd)
+						if lo.Contains(fullFds, fd) {
+							return nil, errors.New("Out of host capacity in " + fd)
+						}
+						launched := testInstanceWithShape(it.Shape, nc.Labels[v1.NodePoolLabelKey])
+						launched.FaultDomain = lo.ToPtr(fd)
+						return &instance.InstanceInfo{Instance: launched}, nil
+					},
+				}
+			}
+
+			It("should try the other fault domains before falling back to the next instance type", func() {
+				cp := newUnitTestCloudProvider(unitTestCloudProviderOptions{
+					kubeClient:        kubeClient,
+					instanceTypes:     []*instancetype.OciInstanceType{instanceA, instanceB},
+					placementProvider: placementProvider,
+					imageProvider: &FakeImageProvider{
+						ResolveImageForShapeFn: func(_ context.Context, _ *v1beta1.ImageConfig,
+							_ string) (*image.ImageResolveResult, error) {
+							return imageResult, nil
+						},
+					},
+					instanceProvider: launchFailingIn("FAULT-DOMAIN-1", "FAULT-DOMAIN-2"),
+				})
+
+				created, err := cp.Create(ctx, nodeClaim)
+				Expect(err).ToNot(HaveOccurred())
+				Expect(created.Labels[corev1.LabelInstanceTypeStable]).To(Equal(testShapeA))
+				Expect(created.Labels[v1beta1.OciFaultDomain]).To(Equal("FAULT-DOMAIN-3"))
+				Expect(launches).To(ConsistOf(
+					testShapeA+"/FAULT-DOMAIN-1", testShapeA+"/FAULT-DOMAIN-2", testShapeA+"/FAULT-DOMAIN-3"))
+			})
+
+			It("should return insufficient capacity after every fault domain of every instance type", func() {
+				cp := newUnitTestCloudProvider(unitTestCloudProviderOptions{
+					kubeClient:        kubeClient,
+					instanceTypes:     []*instancetype.OciInstanceType{instanceA, instanceB},
+					placementProvider: placementProvider,
+					imageProvider: &FakeImageProvider{
+						ResolveImageForShapeFn: func(_ context.Context, _ *v1beta1.ImageConfig,
+							_ string) (*image.ImageResolveResult, error) {
+							return imageResult, nil
+						},
+					},
+					instanceProvider: launchFailingIn("FAULT-DOMAIN-1", "FAULT-DOMAIN-2", "FAULT-DOMAIN-3"),
+				})
+
+				_, err := cp.Create(ctx, nodeClaim)
+				Expect(cloudprovider.IsInsufficientCapacityError(err)).To(BeTrue())
+				Expect(launches).To(ConsistOf(
+					testShapeA+"/FAULT-DOMAIN-1", testShapeA+"/FAULT-DOMAIN-2", testShapeA+"/FAULT-DOMAIN-3",
+					"shape-b/FAULT-DOMAIN-1", "shape-b/FAULT-DOMAIN-2", "shape-b/FAULT-DOMAIN-3"))
+			})
+		})
+
 		It("should retry on no capacity and ignore NPN apply failures", func() {
 			launchCount := 0
 			cp := newUnitTestCloudProvider(unitTestCloudProviderOptions{
