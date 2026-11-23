@@ -8,6 +8,8 @@
 package instancetype
 
 import (
+	"regexp"
+	"slices"
 	"strings"
 
 	ocicore "github.com/oracle/oci-go-sdk/v65/core"
@@ -62,4 +64,33 @@ func Architecture(shape ocicore.Shape) string {
 	}
 
 	return ArchAmd
+}
+
+// Keep letters and digits together so AMD64 is a single word.
+var processorWordPattern = regexp.MustCompile(`[\p{L}\p{Nd}]+`)
+
+// cpuManufacturer identifies a single supported manufacturer in OCI's free-text processor description.
+func cpuManufacturer(description *string) string {
+	if description == nil {
+		return ""
+	}
+
+	words := processorWordPattern.FindAllString(strings.ToLower(*description), -1)
+
+	amd := slices.Contains(words, "amd")
+	intel := slices.Contains(words, "intel")
+	ampere := slices.Contains(words, "ampere") || slices.Contains(words, "ampereone")
+
+	switch {
+	case amd && intel, amd && ampere, intel && ampere:
+		return ""
+	case amd:
+		return "amd"
+	case intel:
+		return "intel"
+	case ampere:
+		return "ampere"
+	default:
+		return ""
+	}
 }

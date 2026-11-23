@@ -855,6 +855,70 @@ var _ = Describe("CloudProvider Unit Tests", func() {
 			Expect(cloudprovider.IsInsufficientCapacityError(err)).To(BeTrue())
 		})
 
+		It("filters CPU manufacturer requirements before launch", func() {
+			const key = "oci.oraclecloud.com/instance-cpu-manufacturer"
+			amd := testInstanceType("VM.Standard.E6.Flex", 30)
+			amd.Requirements.Add(scheduling.NewRequirement(key, corev1.NodeSelectorOpIn, "amd"))
+			intel := testInstanceType("VM.Standard3.Flex", 10)
+			intel.Requirements.Add(scheduling.NewRequirement(key, corev1.NodeSelectorOpIn, "intel"))
+			generic := testInstanceType("VM.Standard.x86.Generic", 5)
+			generic.Requirements.Add(scheduling.NewRequirement(key, corev1.NodeSelectorOpDoesNotExist))
+
+			var launchedShapes []string
+			cp := newUnitTestCloudProvider(unitTestCloudProviderOptions{
+				kubeClient:    kubeClient,
+				instanceTypes: []*instancetype.OciInstanceType{amd, intel, generic},
+				instanceProvider: &FakeInstanceProvider{
+					LaunchInstanceFn: func(_ context.Context, nc *v1.NodeClaim, _ *v1beta1.OCINodeClass,
+						it *instancetype.OciInstanceType, _ *image.ImageResolveResult, _ *network.NetworkResolveResult,
+						_ *kms.KmsKeyResolveResult, _ *placement.Proposal) (*instance.InstanceInfo, error) {
+						launchedShapes = append(launchedShapes, it.Shape)
+						return &instance.InstanceInfo{Instance: testInstanceWithShape(it.Shape, nc.Labels[v1.NodePoolLabelKey])}, nil
+					},
+				},
+			})
+
+			for _, tc := range []struct {
+				manufacturer     string
+				shapeRequirement string
+				wantShape        string
+				wantManufacturer string
+			}{
+				{manufacturer: "amd", wantShape: amd.Shape, wantManufacturer: "amd"},
+				{manufacturer: "ampere"},
+				{wantShape: generic.Shape},
+				{shapeRequirement: amd.Name, wantShape: amd.Shape, wantManufacturer: "amd"},
+			} {
+				launchedShapes = nil
+				nc := testNodeClaim(nodeClass.Name)
+				if tc.manufacturer != "" {
+					nc.Spec.Requirements = append(nc.Spec.Requirements, v1.NodeSelectorRequirementWithMinValues{
+						Key: key, Operator: corev1.NodeSelectorOpIn, Values: []string{tc.manufacturer},
+					})
+				}
+				if tc.shapeRequirement != "" {
+					nc.Spec.Requirements = append(nc.Spec.Requirements, v1.NodeSelectorRequirementWithMinValues{
+						Key: corev1.LabelInstanceTypeStable, Operator: corev1.NodeSelectorOpIn,
+						Values: []string{tc.shapeRequirement},
+					})
+				}
+
+				created, err := cp.Create(ctx, nc)
+				if tc.wantShape == "" {
+					Expect(cloudprovider.IsInsufficientCapacityError(err)).To(BeTrue())
+					Expect(launchedShapes).To(BeEmpty())
+					continue
+				}
+				Expect(err).ToNot(HaveOccurred())
+				Expect(launchedShapes).To(Equal([]string{tc.wantShape}))
+				if tc.wantManufacturer == "" {
+					Expect(created.Labels).ToNot(HaveKey(key))
+				} else {
+					Expect(created.Labels).To(HaveKeyWithValue(key, tc.wantManufacturer))
+				}
+			}
+		})
+
 		It("should launch the lowest-priced shape after applying node overlays", func() {
 			instanceA = testInstanceType("VM.Standard2.4", 0.2552)
 			instanceB = testInstanceType("VM.Standard2.24", 1.5312)

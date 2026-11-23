@@ -20,23 +20,25 @@ func init() {
 		OciDenseIoShape,
 		OciFaultDomain,
 		OciInstanceShape,
+		OciInstanceCPUManufacturer,
 		ReservationIDLabel,
 		OciFlexShape,
 	)
 }
 
 var (
-	Group                = "oci.oraclecloud.com"
-	NodeClassHash        = Group + "/nodeclass-hash"
-	NodeClassHashVersion = Group + "/nodeclass-hash-version"
-	NodeClass            = Group + "/ocinodeclass"
-	OciGpuShape          = Group + "/gpu-shape"
-	OciBmShape           = Group + "/baremetal-shape"
-	OciDenseIoShape      = Group + "/denseio-shape"
-	OciInstanceShape     = Group + "/instance-shape"
-	OciFlexShape         = Group + "/flex-shape"
-	OciFaultDomain       = Group + "/fault-domain"
-	ReservationIDLabel   = Group + "/capacity-reservation-id"
+	Group                      = "oci.oraclecloud.com"
+	NodeClassHash              = Group + "/nodeclass-hash"
+	NodeClassHashVersion       = Group + "/nodeclass-hash-version"
+	NodeClass                  = Group + "/ocinodeclass"
+	OciGpuShape                = Group + "/gpu-shape"
+	OciBmShape                 = Group + "/baremetal-shape"
+	OciDenseIoShape            = Group + "/denseio-shape"
+	OciInstanceShape           = Group + "/instance-shape"
+	OciInstanceCPUManufacturer = Group + "/instance-cpu-manufacturer"
+	OciFlexShape               = Group + "/flex-shape"
+	OciFaultDomain             = Group + "/fault-domain"
+	ReservationIDLabel         = Group + "/capacity-reservation-id"
 )
 
 // We need to bump the OCINodeClassHashVersion when we make an update to the OCINodeClass CRD under these conditions:
