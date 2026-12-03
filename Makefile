@@ -4,7 +4,8 @@ GIT_SHA?=$(shell git describe --dirty --always)
 TAG_PREFIX=v0.0.1
 VERSION=$(TAG_PREFIX)-$(GIT_SHA)-$(BUILD_NUM)
 IMG ?= $(REG)/karpenter-provider-oci:$(VERSION)
-export GOTOOLCHAIN ?= go1.26.10
+GO_VERSION := $(shell awk '/^go [0-9]/{print $$2; exit}' go.mod)
+export GOTOOLCHAIN ?= go$(GO_VERSION)
 CGO_ENABLED?=0
 BUILDOPTS:=-v
 GOOS ?= linux
@@ -52,7 +53,7 @@ help: ## Display this help.
 	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make \033[36m<target>\033[0m\n"} /^[a-zA-Z_0-9-]+:.*?##/ { printf "  \033[36m%-15s\033[0m %s\n", $$1, $$2 } /^##@/ { printf "\n\033[1m%s\033[0m\n", substr($$0, 5) } ' $(MAKEFILE_LIST)
 
 ##@ Development
-verify: update-base-image-digests update-github-action-shas update-toolchain-versions toolchain tidy download fmt sync-karpenter-crds gogen docs-gen-api docs-gen-helm addlicense-apply addlicense-check test ## Verify code. Includes dependencies, linting, formatting, etc
+verify: sync-go-version update-base-image-digests update-github-action-shas update-toolchain-versions toolchain tidy download fmt sync-karpenter-crds gogen docs-gen-api docs-gen-helm addlicense-apply addlicense-check test ## Verify code. Includes dependencies, linting, formatting, etc
 
 	$(foreach dir,$(MOD_DIRS),cd $(dir) && golangci-lint run $(newline))
 	@git diff --quiet ||\
@@ -65,8 +66,18 @@ verify: update-base-image-digests update-github-action-shas update-toolchain-ver
 toolchain: ## Install developer toolchain
 	./hack/toolchain.sh
 
+.PHONY: sync-go-version
+sync-go-version: ## Sync the Dockerfile Go version with go.mod and GOTOOLCHAIN.
+	@test -n "$(GO_VERSION)" || { echo "Error: Go version not found in go.mod" >&2; exit 1; }
+	@set -euo pipefail; \
+	tmp="$$(mktemp)"; \
+	awk -v image="golang:$(GO_VERSION)-alpine" \
+		'/^ARG BUILDER_IMAGE=/ { split($$0, parts, "="); split(parts[2], ref, "@"); if (ref[1] != image) $$0 = "ARG BUILDER_IMAGE=" image } { print }' \
+		Dockerfile > "$$tmp"; \
+	mv "$$tmp" Dockerfile
+
 .PHONY: update-base-image-digests
-update-base-image-digests: ## Refresh Dockerfile base image digest pins.
+update-base-image-digests: sync-go-version ## Refresh Dockerfile base image digest pins.
 	@set -euo pipefail; \
 	update_image_arg() { \
 		arg_name="$$1"; \
