@@ -48,6 +48,14 @@ func outOfHostCapacityError() error {
 	}
 }
 
+func capacityReservationFullError() error {
+	return fakeServiceError{
+		httpStatus: http.StatusBadRequest,
+		code:       "InvalidParameter",
+		message:    "no available capacity on the requested Reservation",
+	}
+}
+
 func quotaExceededError() error {
 	return fakeServiceError{
 		httpStatus: http.StatusBadRequest,
@@ -77,6 +85,25 @@ func TestIsSkippableLaunchError(t *testing.T) {
 			name: "out of host capacity",
 			err:  outOfHostCapacityError(),
 			want: true,
+		},
+		{
+			name: "capacity reservation full",
+			err:  capacityReservationFullError(),
+			want: true,
+		},
+		{
+			name: "wrapped capacity reservation full",
+			err:  pkgerrors.Wrap(capacityReservationFullError(), "wrapped"),
+			want: true,
+		},
+		{
+			name: "unrelated invalid parameter",
+			err: fakeServiceError{
+				httpStatus: http.StatusBadRequest,
+				code:       "InvalidParameter",
+				message:    "Shape VM.Standard.E5.Flex is not valid for image",
+			},
+			want: false,
 		},
 		{
 			name: "service limit exceeded gate disabled",

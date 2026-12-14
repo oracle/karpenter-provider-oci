@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/patrickmn/go-cache"
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -42,6 +43,33 @@ func TestEvictMatching(t *testing.T) {
 	assert.True(t, found)
 	_, found = c.cache.Get("instance-2")
 	assert.False(t, found)
+}
+
+func TestEvictMatchingValues(t *testing.T) {
+	c := NewNonExpiringGetOrLoadCache[[]string]()
+	c.Set("selector-1", []string{"res-a", "res-b"})
+	c.Set("selector-2", []string{"res-c"})
+
+	evicted := c.EvictMatchingValues(func(value []string) bool {
+		return lo.Contains(value, "res-b")
+	})
+
+	assert.Equal(t, [][]string{{"res-a", "res-b"}}, evicted)
+	_, found := c.cache.Get("selector-1")
+	assert.False(t, found)
+	_, found = c.cache.Get("selector-2")
+	assert.True(t, found)
+}
+
+func TestEvictMatchingValues_NoMatch(t *testing.T) {
+	c := NewNonExpiringGetOrLoadCache[[]string]()
+	c.Set("selector-1", []string{"res-a"})
+
+	evicted := c.EvictMatchingValues(func(value []string) bool { return false })
+
+	assert.Empty(t, evicted)
+	_, found := c.cache.Get("selector-1")
+	assert.True(t, found)
 }
 
 func TestGetOrLoad_HappyPath(t *testing.T) {

@@ -25,6 +25,10 @@ var (
 	InvalidCapacityReservationConfigError = errors.New("define either ocid or capacityReservation filter")
 )
 
+// capacityReservationSyncInterval is the minimum time between two reloads of the same capacity
+// reservation by SyncCapacityReservation.
+const capacityReservationSyncInterval = 10 * time.Second
+
 type Provider interface {
 	ResolveCapacityReservations(ctx context.Context,
 		capacityReservationConfigs []*v1beta1.CapacityReservationConfig) ([]ResolveResult, error)
@@ -39,6 +43,7 @@ type DefaultProvider struct {
 	capResCache          *cache.GetOrLoadCache[*CapResWithLoadTime]
 	capResSelectorCache  *cache.GetOrLoadCache[[]*CapResWithLoadTime]
 	usageMap             map[string]*Usage
+	lastSync             map[string]time.Time
 	mutex                sync.Mutex
 }
 
@@ -49,6 +54,7 @@ func NewProvider(ctx context.Context, computeClient oci.ComputeClient, clusterCo
 		capResCache:          cache.NewDefaultGetOrLoadCache[*CapResWithLoadTime](),
 		capResSelectorCache:  cache.NewDefaultGetOrLoadCache[[]*CapResWithLoadTime](),
 		usageMap:             make(map[string]*Usage),
+		lastSync:             make(map[string]time.Time),
 	}
 }
 
@@ -132,15 +138,48 @@ func (p *DefaultProvider) getUsage(capacityReservationId string) *Usage {
 	return p.usageMap[capacityReservationId]
 }
 
-// SyncCapacityReservation offer ability to evict capacity reservation in case it is out of sync
+// SyncCapacityReservation reloads a capacity reservation and the cached filter results that include
+// it, at most once per capacityReservationSyncInterval.
 func (p *DefaultProvider) SyncCapacityReservation(ctx context.Context, capacityReservationId string) error {
-	p.capResCache.Evict(capacityReservationId)
+	if !p.evictForSync(capacityReservationId) {
+		return nil
+	}
+
 	_, err := p.getCapacityReservation(ctx, capacityReservationId)
 	if err != nil {
 		return err
 	}
 
 	return nil
+}
+
+func (p *DefaultProvider) evictForSync(capacityReservationId string) bool {
+	p.mutex.Lock()
+	defer p.mutex.Unlock()
+
+	if lastSync, ok := p.lastSync[capacityReservationId]; ok &&
+		time.Since(lastSync) < capacityReservationSyncInterval {
+		return false
+	}
+	p.lastSync[capacityReservationId] = time.Now()
+
+	p.evictFilterResultsContaining(capacityReservationId)
+	p.capResCache.Evict(capacityReservationId)
+	return true
+}
+
+func (p *DefaultProvider) evictFilterResultsContaining(capacityReservationId string) {
+	evicted := p.capResSelectorCache.EvictMatchingValues(func(capReses []*CapResWithLoadTime) bool {
+		return lo.ContainsBy(capReses, func(c *CapResWithLoadTime) bool {
+			return lo.FromPtr(c.Id) == capacityReservationId
+		})
+	})
+
+	for _, capReses := range evicted {
+		for _, c := range capReses {
+			p.capResCache.Evict(lo.FromPtr(c.Id))
+		}
+	}
 }
 
 //nolint:dupl

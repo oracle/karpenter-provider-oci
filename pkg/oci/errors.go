@@ -33,6 +33,10 @@ const (
 	QuotaExceeded = "QuotaExceeded"
 )
 
+// CapacityReservationFull is the message of the HTTP 400 InvalidParameter error returned when a
+// launch targets a capacity reservation that has no free slot for the requested shape.
+const CapacityReservationFull = "no available capacity on the requested Reservation"
+
 var errNotFound = errors.New("not found")
 
 // IsRetryable returns true if the given error is retriable.
@@ -129,6 +133,29 @@ func IsOutOfHostCapacity(err error) bool {
 	}
 
 	return strings.Contains(err.Error(), OutOfHostCapacity)
+}
+
+// IsCapacityReservationFull returns true when the error is the OCI service error returned for a
+// launch into a capacity reservation with no free slot. The reservation can fill up without this
+// provider knowing, e.g. when it is shared with other clusters.
+func IsCapacityReservationFull(err error) bool {
+	if err == nil {
+		return false
+	}
+
+	serviceErr, ok := common.IsServiceError(errors.Cause(err))
+	if !ok {
+		return false
+	}
+
+	return IsCapacityReservationFullMessage(serviceErr.GetMessage())
+}
+
+// IsCapacityReservationFullMessage returns true when an OCI error message reports a launch into a
+// capacity reservation with no free slot. A failed launch work request reports its error only as a
+// message, so this is the check for that path; IsCapacityReservationFull is the one for errors.
+func IsCapacityReservationFullMessage(message string) bool {
+	return strings.Contains(message, CapacityReservationFull)
 }
 
 // IsServiceLimitExceeded returns true when the error is an OCI service-limit or

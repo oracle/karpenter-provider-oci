@@ -122,6 +122,15 @@ type StaticCapacityTestConfig struct {
 	InstanceTypes   []string
 }
 
+type CapacityReservationFullTestConfig struct {
+	UnusedCapacityReservationName string
+	NodeClassToCopy               string
+	FillerInstanceImageId         string
+	FillerInstanceSubnetId        string
+	KarpenterNamespace            string
+	FallbackTimeoutMinutes        int
+}
+
 type PlatformConfigTestConfig struct {
 	Shape         string
 	ShapeConfig   ociv1beta1.ShapeConfig
@@ -145,16 +154,17 @@ type KarpenterE2ETestConfig struct {
 	// Namespace for karpenter and related resource deployment
 	Namespace string
 	// CompartmentID for network resources
-	CompartmentID      string
-	NodePool           NodePoolConfig
-	OCINodeClass       OCINodeClassConfig
-	TestDeployment     TestDeploymentConfig
-	NodeOverlayTest    NodeOverlayTestConfig
-	CapacityBufferTest CapacityBufferTestConfig
-	StaticCapacityTest StaticCapacityTestConfig
-	PlatformConfigTest PlatformConfigTestConfig
-	DriftTestData      DriftTestData
-	OciVcnIpNative     bool
+	CompartmentID               string
+	NodePool                    NodePoolConfig
+	OCINodeClass                OCINodeClassConfig
+	TestDeployment              TestDeploymentConfig
+	NodeOverlayTest             NodeOverlayTestConfig
+	CapacityBufferTest          CapacityBufferTestConfig
+	StaticCapacityTest          StaticCapacityTestConfig
+	PlatformConfigTest          PlatformConfigTestConfig
+	DriftTestData               DriftTestData
+	OciVcnIpNative              bool
+	CapacityReservationFullTest CapacityReservationFullTestConfig
 }
 
 type SecondVnicConfig struct {
