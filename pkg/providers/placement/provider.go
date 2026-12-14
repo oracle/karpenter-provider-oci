@@ -45,6 +45,11 @@ type DefaultProvider struct {
 	identityProvider              identity.Provider
 }
 
+// ErrNoPlacementProposal is returned by PlaceInstance when no placement remains for any eligible
+// offering, e.g. because every capacity reservation they target has been found full since the
+// offerings were built.
+var ErrNoPlacementProposal = errors.New("no placement proposal for the eligible offerings")
+
 func NewProvider(ctx context.Context,
 	capacityReservationProvider capacityreservation.Provider,
 	computeClusterProvider computecluster.Provider,
@@ -127,6 +132,10 @@ func (p *DefaultProvider) PlaceInstance(ctx context.Context,
 
 		return placementDecorateFunc(proposal)
 	})
+
+	if len(proposals) == 0 {
+		return ErrNoPlacementProposal
+	}
 
 	nodePool := claim.Labels[corev1.NodePoolLabelKey]
 

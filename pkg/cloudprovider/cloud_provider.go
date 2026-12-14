@@ -188,9 +188,9 @@ func (c *CloudProvider) Create(ctx context.Context, nodeClaim *corev1.NodeClaim)
 	var inst *instance.InstanceInfo
 	var selectedInstanceType *instancetype.OciInstanceType
 	// track whether any launch attempt failed because of a skippable capacity exhaustion
-	// (host-capacity shortage or service-limit/compartment-quota) so we can surface an
-	// InsufficientCapacityError (which triggers NodeClaim deletion + reschedule) once all
-	// instance types are consumed.
+	// (host-capacity shortage, a full capacity reservation, or service-limit/compartment-quota)
+	// so we can surface an InsufficientCapacityError (which triggers NodeClaim deletion +
+	// reschedule) once all instance types are consumed.
 	var skipErr error
 
 	// try launch until all instance types are consumed.
@@ -210,6 +210,15 @@ func (c *CloudProvider) Create(ctx context.Context, nodeClaim *corev1.NodeClaim)
 				i, launchErr := c.instanceProvider.LaunchInstance(ctx, nodeClaim, nodeClass,
 					instanceType, imageResolveResult, networkResolveResult, kmsKeyResolveResult, proposal)
 				if launchErr != nil {
+					// the reservation cache still counts free slots in this reservation, reload it so
+					// the rescheduled NodeClaim is not offered the same full reservation again.
+					if instance.IsCapacityReservationFullError(launchErr) && proposal.CapacityReservationId != nil {
+						if syncErr := c.capacityReservationProvider.SyncCapacityReservation(ctx,
+							*proposal.CapacityReservationId); syncErr != nil {
+							lg.Error(syncErr, "cannot reload full capacity reservation",
+								"capacityReservationId", *proposal.CapacityReservationId)
+						}
+					}
 					return launchErr
 				}
 
@@ -219,10 +228,12 @@ func (c *CloudProvider) Create(ctx context.Context, nodeClaim *corev1.NodeClaim)
 
 		if err != nil {
 			lg.Error(err, "cannot launch instance")
-			// TODO in capacity reservation case, what error will we get if there is no capacity?
-			// Host-capacity shortage is always skippable. Service-limit/compartment-quota
-			// failures are skippable only when the service-limit fallback gate is enabled.
-			if instance.IsSkippableLaunchError(err, c.enableServiceLimitFallback) {
+			// Host-capacity shortage and a full capacity reservation are always skippable, and so is
+			// an instance type left with no placement because its reservations are full.
+			// Service-limit/compartment-quota failures are skippable only when the service-limit
+			// fallback gate is enabled.
+			if instance.IsSkippableLaunchError(err, c.enableServiceLimitFallback) ||
+				errors.Is(err, placement.ErrNoPlacementProposal) {
 				skipErr = err
 				continue
 			}

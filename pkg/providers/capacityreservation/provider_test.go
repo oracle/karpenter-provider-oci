@@ -10,6 +10,7 @@ package capacityreservation
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -32,6 +33,7 @@ func fakeProviderWithCompute(fc oci.ComputeClient) *DefaultProvider {
 		capResCache:          cache.NewDefaultGetOrLoadCache[*CapResWithLoadTime](),
 		capResSelectorCache:  cache.NewDefaultGetOrLoadCache[[]*CapResWithLoadTime](),
 		usageMap:             make(map[string]*Usage),
+		lastSync:             make(map[string]time.Time),
 	}
 }
 
@@ -333,4 +335,175 @@ func TestProvider_listAndFilterCapacityReservations_pagination(t *testing.T) {
 	assert.Len(t, items, 2)
 	assert.Equal(t, id1, *items[0].Id)
 	assert.Equal(t, id2, *items[1].Id)
+}
+
+// fakeReservationStore serves single-slot reservations tagged for one filter and lets a test change
+// their used counts behind the provider's back, as another cluster would.
+type fakeReservationStore struct {
+	mutex          sync.Mutex
+	reservationIDs []string
+	usedCount      map[string]int64
+	getCount       map[string]int
+}
+
+const (
+	fullReservationID    = "ocid1.capacityreservation.oc1..full"
+	siblingReservationID = "ocid1.capacityreservation.oc1..sibling"
+	reservedShape        = "VM.Standard.E5.Flex"
+)
+
+var (
+	reservedOcpus       = lo.ToPtr(float32(1))
+	reservedMemoryInGbs = lo.ToPtr(float32(8))
+	reservationFilter   = []*v1beta1.CapacityReservationConfig{{
+		CapacityReservationFilter: &v1beta1.OciResourceSelectorTerm{FreeformTags: map[string]string{"kpo-test": "true"}},
+	}}
+)
+
+func fakeStoreWithReservations(reservationIDs ...string) *fakeReservationStore {
+	return &fakeReservationStore{
+		reservationIDs: reservationIDs,
+		usedCount:      lo.SliceToMap(reservationIDs, func(id string) (string, int64) { return id, 0 }),
+		getCount:       map[string]int{},
+	}
+}
+
+func (s *fakeReservationStore) setUsed(id string, used int64) {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	s.usedCount[id] = used
+}
+
+func (s *fakeReservationStore) gets(id string) int {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	return s.getCount[id]
+}
+
+func (s *fakeReservationStore) reservation(id string) ocicore.ComputeCapacityReservation {
+	return ocicore.ComputeCapacityReservation{
+		Id:                 lo.ToPtr(id),
+		DisplayName:        lo.ToPtr(id),
+		AvailabilityDomain: lo.ToPtr("tenancy:PHX-AD-1"),
+		CompartmentId:      lo.ToPtr(compartmentID),
+		FreeformTags:       map[string]string{"kpo-test": "true"},
+		LifecycleState:     ocicore.ComputeCapacityReservationLifecycleStateActive,
+		InstanceReservationConfigs: []ocicore.InstanceReservationConfig{{
+			InstanceShape: lo.ToPtr(reservedShape),
+			InstanceShapeConfig: &ocicore.InstanceReservationShapeConfigDetails{
+				Ocpus: reservedOcpus, MemoryInGBs: reservedMemoryInGbs},
+			ReservedCount: lo.ToPtr(int64(1)),
+			UsedCount:     lo.ToPtr(s.usedCount[id]),
+		}},
+	}
+}
+
+func (s *fakeReservationStore) compute() *fakes.FakeCompute {
+	return &fakes.FakeCompute{
+		OnGetComputeCapacityReservation: func(_ context.Context,
+			req ocicore.GetComputeCapacityReservationRequest) (ocicore.GetComputeCapacityReservationResponse, error) {
+			s.mutex.Lock()
+			defer s.mutex.Unlock()
+			s.getCount[*req.CapacityReservationId]++
+			return ocicore.GetComputeCapacityReservationResponse{
+				ComputeCapacityReservation: s.reservation(*req.CapacityReservationId)}, nil
+		},
+		OnListComputeCapacityReservations: func(_ context.Context,
+			_ ocicore.ListComputeCapacityReservationsRequest) (ocicore.ListComputeCapacityReservationsResponse, error) {
+			s.mutex.Lock()
+			defer s.mutex.Unlock()
+			items := lo.Map(s.reservationIDs,
+				func(id string, _ int) ocicore.ComputeCapacityReservationSummary {
+					r := s.reservation(id)
+					return ocicore.ComputeCapacityReservationSummary{Id: r.Id, DisplayName: r.DisplayName,
+						AvailabilityDomain: r.AvailabilityDomain, CompartmentId: r.CompartmentId,
+						FreeformTags: r.FreeformTags, LifecycleState: r.LifecycleState}
+				})
+			return ocicore.ListComputeCapacityReservationsResponse{Items: items}, nil
+		},
+	}
+}
+
+func freeSlotsByReservation(t *testing.T, provider *DefaultProvider) map[string]int64 {
+	t.Helper()
+	resolved, err := provider.ResolveCapacityReservations(context.Background(), reservationFilter)
+	require.NoError(t, err)
+	return lo.SliceToMap(resolved, func(rr ResolveResult) (string, int64) {
+		avail := rr.AvailabilityForShape(reservedShape, reservedOcpus, reservedMemoryInGbs, true)[""]
+		return rr.Ocid, avail.Total - avail.Used
+	})
+}
+
+func TestProvider_SyncCapacityReservation_ReloadsFilterResults(t *testing.T) {
+	store := fakeStoreWithReservations(fullReservationID, siblingReservationID)
+	provider := fakeProviderWithCompute(store.compute())
+	require.Equal(t, map[string]int64{fullReservationID: 1, siblingReservationID: 1},
+		freeSlotsByReservation(t, provider))
+
+	// this provider launches into the sibling reservation and tracks it locally
+	store.setUsed(siblingReservationID, 1)
+	provider.MarkCapacityReservationUsed(&ocicore.Instance{
+		CapacityReservationId: lo.ToPtr(siblingReservationID),
+		Shape:                 lo.ToPtr(reservedShape),
+		FaultDomain:           lo.ToPtr("FAULT-DOMAIN-1"),
+		ShapeConfig:           &ocicore.InstanceShapeConfig{Ocpus: reservedOcpus, MemoryInGBs: reservedMemoryInGbs},
+	})
+	// another cluster takes the last slot of the other reservation
+	store.setUsed(fullReservationID, 1)
+
+	require.NoError(t, provider.SyncCapacityReservation(context.Background(), fullReservationID))
+
+	assert.Equal(t, map[string]int64{fullReservationID: 0, siblingReservationID: 0},
+		freeSlotsByReservation(t, provider))
+}
+
+func TestProvider_SyncCapacityReservation_ReloadsOncePerInterval(t *testing.T) {
+	store := fakeStoreWithReservations(fullReservationID)
+	provider := fakeProviderWithCompute(store.compute())
+	freeSlotsByReservation(t, provider)
+	getsAfterLoad := store.gets(fullReservationID)
+
+	for range 5 {
+		require.NoError(t, provider.SyncCapacityReservation(context.Background(), fullReservationID))
+		freeSlotsByReservation(t, provider)
+	}
+
+	assert.Equal(t, getsAfterLoad+1, store.gets(fullReservationID))
+}
+
+func TestProvider_SyncCapacityReservation_EveryCallerSeesTheReload(t *testing.T) {
+	const callers = 32
+	for round := range 50 {
+		store := fakeStoreWithReservations(fullReservationID)
+		provider := fakeProviderWithCompute(store.compute())
+		freeSlotsByReservation(t, provider)
+		store.setUsed(fullReservationID, 1)
+
+		var wg sync.WaitGroup
+		stale := make(chan int64, callers)
+		for range callers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if err := provider.SyncCapacityReservation(context.Background(), fullReservationID); err != nil {
+					t.Error(err)
+					return
+				}
+				resolved, err := provider.ResolveCapacityReservations(context.Background(), reservationFilter)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				for _, rr := range resolved {
+					avail := rr.AvailabilityForShape(reservedShape, reservedOcpus, reservedMemoryInGbs, true)[""]
+					if rr.Ocid == fullReservationID && avail.Total > avail.Used {
+						stale <- avail.Total - avail.Used
+					}
+				}
+			}()
+		}
+		wg.Wait()
+		close(stale)
+		require.Empty(t, stale, "round %d: a caller saw the full reservation with free slots after its sync returned", round)
+	}
 }

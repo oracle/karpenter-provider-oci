@@ -135,6 +135,20 @@ func (c *GetOrLoadCache[T]) EvictMatching(match func(key string) bool) {
 	}
 }
 
+// EvictMatchingValues removes all current entries whose values match the predicate and returns the
+// removed values. An in-flight load may repopulate an entry after eviction.
+func (c *GetOrLoadCache[T]) EvictMatchingValues(match func(value T) bool) []T {
+	var evicted []T
+	for key, item := range c.cache.Items() {
+		value, ok := item.Object.(T)
+		if ok && match(value) {
+			c.cache.Delete(key)
+			evicted = append(evicted, value)
+		}
+	}
+	return evicted
+}
+
 func (c *GetOrLoadCache[T]) getFromCache(ctx context.Context, key string) (T, bool) {
 	// get from cache with safe type assertion
 	if v, found := c.cache.Get(key); found {
