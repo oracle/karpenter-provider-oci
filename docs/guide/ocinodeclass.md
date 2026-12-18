@@ -50,7 +50,8 @@ KPO combines the `OCINodeClass` with a Karpenter `NodePool` during provisioning.
 ## Operator notes
 
 - Flexible and burstable shapes require shape configuration. You can set it per OCINodeClass with `spec.shapeConfigs`, or define global defaults in the Helm chart with `settings.flexibleShapeConfigs`. If neither is set, flexible and burstable shapes are excluded from scheduling consideration.
-- `spec.computeClusterConfig` is immutable after creation. Create a new `OCINodeClass` if you need to move a node class to a different compute cluster.
+- `spec.nodeCompartmentId` is optional and specifies the OCI compartment where worker instances are created. When omitted, the cluster compartment is used. It is immutable after creation. Create a new `OCINodeClass` if you need to provision nodes in a different compartment.
+- `spec.computeClusterConfig` is optional and immutable after creation. Create a new `OCINodeClass` if you need to move a node class to a different compute cluster.
 - `spec.capacityReservationConfigs`, `spec.clusterPlacementGroupConfigs`, and `spec.computeClusterConfig` are mutually exclusive. 
 - Resource selector fields such as `subnetFilter`, `networkSecurityGroupFilter`, and reservation or placement-group filters must resolve to exactly one OCI resource.
 - `spec.preBootstrapInitScript` and `spec.postBootstrapInitScript` must contain base64-encoded scripts.

@@ -6,8 +6,8 @@
 # Licensed under the Universal Permissive License v 1.0 as shown at https://oss.oracle.com/licenses/upl/
 
 # --- Builder Stage ---
-ARG BUILDER_IMAGE=golang:1.26.10-alpine@sha256:a2012b4a1d1f9f7e9f44e0d39b805a901e856b1dd80b4e6ee4338db547050308
-ARG BASE_IMAGE=oraclelinux:8-slim@sha256:3a1318bf9606038d8056f765243a050bdd9473b9bc4f049169ce3b1fb407f6b5
+ARG BUILDER_IMAGE=golang:1.26.10-alpine@sha256:87c65a688975c0b1d4585d204874c45ca78354670e3a5f11368c5a492303d696
+ARG BASE_IMAGE=oraclelinux:8-slim@sha256:c66bb77fb3d49fe26e5baeae65043ef0c92cc60b94e8c7f1f3d73ea5739de066
 FROM --platform=$BUILDPLATFORM $BUILDER_IMAGE AS builder
 
 ARG TARGETOS=linux

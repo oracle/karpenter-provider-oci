@@ -14,7 +14,6 @@ COMPARTMENT_NAME="$2"
 IMAGE_TAG="$3"
 
 # define constants
-DRIFT_COMPARTMENT_NAME="${DRIFT_COMPARTMENT_NAME:-karpenter-e2e-drift}"
 KEYS_COMPARTMENT_NAME="${KEYS_COMPARTMENT_NAME:-karpenter-e2e-keys}"
 VAULT_NAME="${VAULT_NAME:-karpenter-e2e-vault}"
 KMS_KEY1_NAME="${KMS_KEY1_NAME:-karpenter-key-1}"
@@ -58,7 +57,6 @@ if [[ -n "${ENDPOINT:-}" ]]; then
 fi
 
 export COMPARTMENT_ID=$(oci iam compartment list --all --compartment-id "$TENANCY_ID" --name "$COMPARTMENT_NAME" --query 'data[0].id' --raw-output)
-DRIFT_COMPARTMENT_ID=$(oci iam compartment list --all --compartment-id "$COMPARTMENT_ID" --name "$DRIFT_COMPARTMENT_NAME" --query 'data[0].id' --raw-output)
 KEYS_COMPARTMENT_ID=$(oci iam compartment list --all --compartment-id "$TENANCY_ID" --name "$KEYS_COMPARTMENT_NAME" --query 'data[0].id' --raw-output)
 VCN_ID=$(oci network vcn list --compartment-id "$COMPARTMENT_ID" --display-name karpenter_vcn --query 'data[0].id' --raw-output)
 NODE_SUBNET1_ID=$(oci network subnet list --compartment-id "$COMPARTMENT_ID" --vcn-id "$VCN_ID" --display-name "$NODE_SUBNET1_NAME" --query 'data[0].id' --raw-output)
@@ -82,7 +80,6 @@ echo "TENANCY_ID: $TENANCY_ID"
 echo "COMPARTMENT_NAME: $COMPARTMENT_NAME"
 echo "IMAGE_TAG: $IMAGE_TAG"
 echo "COMPARTMENT_ID: $COMPARTMENT_ID"
-echo "DRIFT_COMPARTMENT_ID: $DRIFT_COMPARTMENT_ID"
 echo "KEYS_COMPARTMENT_ID: $KEYS_COMPARTMENT_ID"
 echo "NPN_CLUSTER_ID: $NPN_CLUSTER_ID"
 echo "NPN_KUBEAPI_ENDPOINT_IP: $NPN_KUBEAPI_ENDPOINT_IP"
@@ -276,7 +273,7 @@ cp "$TEMPLATE_NPN_VALUES" "$OUT_NPN_VALUES"
 FILES=("$OUT_FLANNEL_JSON" "$OUT_NPN_JSON" "$OUT_FLANNEL_VALUES" "$OUT_NPN_VALUES")
 
 VARIABLES=(
-  "COMPARTMENT_NAME" "DRIFT_COMPARTMENT_NAME" "COMPARTMENT_ID" "DRIFT_COMPARTMENT_ID"
+  "COMPARTMENT_NAME" "COMPARTMENT_ID"
   "KMS_KEY1_NAME" "KMS_KEY2_NAME" "KMS_KEY1_ID" "KMS_KEY2_ID"
   "NODE_SUBNET1_NAME" "NODE_SUBNET2_NAME" "NODE_SUBNET1_ID" "NODE_SUBNET2_ID"
   "NSG1_NAME" "NSG2_NAME" "NSG1_ID" "NSG2_ID"

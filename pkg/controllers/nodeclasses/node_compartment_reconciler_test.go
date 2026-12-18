@@ -15,7 +15,9 @@ import (
 	"github.com/oracle/karpenter-provider-oci/pkg/fakes"
 	"github.com/oracle/karpenter-provider-oci/pkg/providers/identity"
 	"github.com/samber/lo"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -82,4 +84,36 @@ var _ = Describe("Node Compartment Reconciler", func() {
 		})
 		Expect(foundFalse).To(BeTrue())
 	})
+	It("rejects adding nodeCompartmentId when omitted at creation", func() {
+		nodeClass := &compartmentTestNodeClass
+		ExpectApplied(ctx, k8sClient, nodeClass)
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, nodeClass))).To(Succeed()) })
+		nodeClass = ExpectExists(ctx, k8sClient, nodeClass)
+		original := nodeClass.DeepCopy()
+		nodeClass.Spec.NodeCompartmentId = lo.ToPtr("ocid1.compartment.oc1..cluster123")
+
+		err := k8sClient.Patch(ctx, nodeClass, client.MergeFrom(original))
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "%v", err)
+		Expect(err.Error()).To(ContainSubstring("nodeCompartmentId is immutable after creation"))
+		Expect(ExpectExists(ctx, k8sClient, nodeClass).Spec.NodeCompartmentId).To(BeNil())
+	})
+
+	DescribeTable("rejects changing or removing nodeCompartmentId", func(value *string) {
+		nodeClass := &compartmentTestNodeClass
+		nodeClass.Spec.NodeCompartmentId = lo.ToPtr("ocid1.compartment.oc1..cluster123")
+		ExpectApplied(ctx, k8sClient, nodeClass)
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, nodeClass))).To(Succeed()) })
+		nodeClass = ExpectExists(ctx, k8sClient, nodeClass)
+		original := nodeClass.DeepCopy()
+		nodeClass.Spec.NodeCompartmentId = value
+
+		err := k8sClient.Patch(ctx, nodeClass, client.MergeFrom(original))
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "%v", err)
+		Expect(err.Error()).To(ContainSubstring("nodeCompartmentId is immutable after creation"))
+		Expect(ExpectExists(ctx, k8sClient, nodeClass).Spec.NodeCompartmentId).To(Equal(original.Spec.NodeCompartmentId))
+	},
+		Entry("changing the value", lo.ToPtr("ocid1.compartment.oc1..other")),
+		Entry("removing the value", (*string)(nil)),
+	)
+
 })

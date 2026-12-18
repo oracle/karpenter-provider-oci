@@ -81,8 +81,6 @@ type TestDeploymentConfig struct {
 type DriftTestData struct {
 	// Drift image ocid
 	DriftImageId string
-	// Drift compartment ocid
-	DriftCompartment string
 	// Drift KMS key ocid
 	DriftKmsKey string
 	// Drift subnet ocid

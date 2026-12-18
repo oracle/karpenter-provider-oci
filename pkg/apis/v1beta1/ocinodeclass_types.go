@@ -23,7 +23,8 @@ import (
 
 // OCINodeClassSpec defines the desired state of OCINodeClass.
 // +kubebuilder:validation:XValidation:rule="((has(self.capacityReservationConfigs) && self.capacityReservationConfigs.size() > 0 ? 1 : 0) + (has(self.clusterPlacementGroupConfigs) && self.clusterPlacementGroupConfigs.size() > 0 ? 1 : 0) + (has(self.computeClusterConfig) && self.computeClusterConfig != null ? 1 : 0)) <= 1",message="At most one of capacityReservationConfigs, clusterPlacementGroupConfigs, or computeClusterConfig may be set"
-// +kubebuilder:validation:XValidation:rule="!(has(oldSelf.computeClusterConfig) && oldSelf.computeClusterConfig != null) || (has(self.computeClusterConfig) && self.computeClusterConfig != null && self.computeClusterConfig == oldSelf.computeClusterConfig)",message="computeClusterConfig is immutable once set"
+// +kubebuilder:validation:XValidation:rule="has(self.computeClusterConfig) == has(oldSelf.computeClusterConfig) && (!has(self.computeClusterConfig) || self.computeClusterConfig == oldSelf.computeClusterConfig)",message="computeClusterConfig is immutable after creation"
+// +kubebuilder:validation:XValidation:rule="has(self.nodeCompartmentId) == has(oldSelf.nodeCompartmentId) && (!has(self.nodeCompartmentId) || self.nodeCompartmentId == oldSelf.nodeCompartmentId)",message="nodeCompartmentId is immutable after creation"
 type OCINodeClassSpec struct {
 	// INSERT ADDITIONAL SPEC FIELDS - desired state of cluster
 	// Important: Run "make" to regenerate code after modifying this file
@@ -41,8 +42,10 @@ type OCINodeClassSpec struct {
 	// +optional
 	PlatformConfig *PlatformConfig `json:"platformConfig,omitempty"`
 
-	// NodeCompartmentId is optional to place instance in a different compartment from the cluster
+	// NodeCompartmentId optionally places instances in a different compartment from the cluster.
+	// When omitted, the cluster compartment is used. It is immutable after creation.
 	// +optional
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="nodeCompartmentId is immutable after creation"
 	NodeCompartmentId *string `json:"nodeCompartmentId,omitempty"`
 
 	// VolumeConfig contains required configuration for the boot volume (and optional additional volumes).
@@ -61,11 +64,10 @@ type OCINodeClassSpec struct {
 	// +optional
 	ClusterPlacementGroupConfigs []*ClusterPlacementGroupConfig `json:"clusterPlacementGroupConfigs,omitempty"`
 
-	// ComputeClusterConfig refers to a compute cluster. It is fully immutable once set and cannot be
-	// modified or deleted after creation, as changing the compute cluster has severe consequences.
+	// ComputeClusterConfig optionally refers to a compute cluster. It is immutable after creation.
 	// +optional
 	// +kubebuilder:validation:Optional
-	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="computeClusterConfig is immutable once set"
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="computeClusterConfig is immutable after creation"
 	ComputeClusterConfig *ComputeClusterConfig `json:"computeClusterConfig,omitempty"`
 
 	// Metadata is user_data passed into the compute instance.

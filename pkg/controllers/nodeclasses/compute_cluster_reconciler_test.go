@@ -13,7 +13,9 @@ import (
 	"github.com/oracle/karpenter-provider-oci/pkg/fakes"
 	"github.com/oracle/karpenter-provider-oci/pkg/providers/computecluster"
 	"github.com/samber/lo"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -96,4 +98,38 @@ var _ = Describe("Compute Cluster Reconciler", func() {
 		})
 		Expect(found).To(BeTrue())
 	})
+	It("rejects adding computeClusterConfig when omitted at creation", func() {
+		nodeClass := &comClusterTestNodeClass
+		nodeClass.Spec.ComputeClusterConfig = nil
+		ExpectApplied(ctx, k8sClient, nodeClass)
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, nodeClass))).To(Succeed()) })
+		nodeClass = ExpectExists(ctx, k8sClient, nodeClass)
+		original := nodeClass.DeepCopy()
+		nodeClass.Spec.ComputeClusterConfig = &v1beta1.ComputeClusterConfig{ComputeClusterId: &testComputeClusterId1}
+
+		err := k8sClient.Patch(ctx, nodeClass, client.MergeFrom(original))
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "%v", err)
+		Expect(err.Error()).To(ContainSubstring("computeClusterConfig is immutable after creation"))
+		Expect(ExpectExists(ctx, k8sClient, nodeClass).Spec.ComputeClusterConfig).To(BeNil())
+	})
+
+	DescribeTable("rejects changing or removing computeClusterConfig", func(value *v1beta1.ComputeClusterConfig) {
+		nodeClass := &comClusterTestNodeClass
+		nodeClass.Spec.ComputeClusterConfig.ComputeClusterId = &testComputeClusterId1
+		ExpectApplied(ctx, k8sClient, nodeClass)
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, nodeClass))).To(Succeed()) })
+		nodeClass = ExpectExists(ctx, k8sClient, nodeClass)
+		original := nodeClass.DeepCopy()
+		nodeClass.Spec.ComputeClusterConfig = value
+
+		err := k8sClient.Patch(ctx, nodeClass, client.MergeFrom(original))
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "%v", err)
+		Expect(err.Error()).To(ContainSubstring("computeClusterConfig is immutable after creation"))
+		stored := ExpectExists(ctx, k8sClient, nodeClass)
+		Expect(stored.Spec.ComputeClusterConfig).To(Equal(original.Spec.ComputeClusterConfig))
+	},
+		Entry("changing the value", &v1beta1.ComputeClusterConfig{ComputeClusterId: &testComputeClusterId2}),
+		Entry("removing the value", (*v1beta1.ComputeClusterConfig)(nil)),
+	)
+
 })
