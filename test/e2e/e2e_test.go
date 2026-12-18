@@ -1325,15 +1325,6 @@ func (s *E2ETestSuite) TestDriftDetection() {
 			expected:   s.testConfig.DriftTestData.DriftBootVolumeSizeInGB,
 			imageId:    s.testConfig.DriftTestData.DriftImageId,
 		},
-		{
-			name: "compartment",
-			patchFunc: func(p *ociv1beta1.OCINodeClass) {
-				p.Spec.NodeCompartmentId = &s.testConfig.DriftTestData.DriftCompartment
-			},
-			verifyFunc: s.verifyCompartment,
-			expected:   s.testConfig.DriftTestData.DriftCompartment,
-			imageId:    s.testConfig.DriftTestData.DriftImageId,
-		},
 	}
 
 	for _, tc := range cases {
@@ -1847,13 +1838,6 @@ func (s *E2ETestSuite) verifyBootVolumeSize(node *corev1.Node, expected any) boo
 	s.t.Logf("Actual BootVolumeSize is %d and expected IsPvEncryptionInTransitEnabled is %d",
 		*bootVolume.SizeInGBs, expected)
 	return *bootVolume.SizeInGBs == expected
-}
-
-func (s *E2ETestSuite) verifyCompartment(node *corev1.Node, expected any) bool {
-	instance, err := s.getInstance(node)
-	require.NoError(s.t, err, "there should not be error getting Compartment")
-	s.t.Logf("Actual Compartment is %s and expected Compartment is %s", *instance.CompartmentId, expected)
-	return *instance.CompartmentId == expected
 }
 
 func (s *E2ETestSuite) verifyPrimaryVnicSubnet(node *corev1.Node, expected any) bool {

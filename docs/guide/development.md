@@ -64,7 +64,6 @@ The E2E tests read:
 
 All resource names used by the generator are overridable via environment variables. The most commonly customized values are:
 
-- `DRIFT_COMPARTMENT_NAME`
 - `KEYS_COMPARTMENT_NAME`
 - `VAULT_NAME`
 - `KMS_KEY1_NAME`, `KMS_KEY2_NAME`

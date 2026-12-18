@@ -96,7 +96,6 @@
   "DriftTestData": {
     "DriftImageId": "VAR_DRIFT_IMAGE_ID",
     "DriftImageDisplayName": "VAR_DRIFT_IMAGE_DISPLAY_NAME",
-    "DriftCompartment": "VAR_DRIFT_COMPARTMENT_ID",
     "DriftKmsKey": "VAR_KMS_KEY2_ID",
     "DriftKmsKeyName": "VAR_KMS_KEY2_NAME",
     "DriftSubnetID": "VAR_NODE_SUBNET2_ID",
