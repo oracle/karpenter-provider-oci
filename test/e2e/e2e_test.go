@@ -323,6 +323,7 @@ func TestKarpenterE2EFlannel(t *testing.T) {
 		s.TestShapeConfig()
 		s.TestAgentConfig()
 		s.TestCapacityReservation()
+		s.TestCapacityReservationFull()
 		s.TestDriftDetection()
 		s.TestCostBasedConsolidation()
 		// compute clusters are immutable, so have the test at last
@@ -333,6 +334,17 @@ func TestKarpenterE2EFlannel(t *testing.T) {
 		}
 		s.TestScaleDown()
 	})
+}
+
+// TestKarpenterE2ECapacityReservationFull runs TestCapacityReservationFull on its own against the
+// cluster in KUBECONFIG, without the shared suite setup. CapacityReservationFullTest.NodeClassToCopy
+// must name an OCINodeClass that already exists there.
+func TestKarpenterE2ECapacityReservationFull(t *testing.T) {
+	s, done := createE2ETest(t, "KUBECONFIG", "testdata/e2e_test_config_flannel.json")
+	if done {
+		return
+	}
+	s.TestCapacityReservationFull()
 }
 
 func TestKarpenterE2ENpn(t *testing.T) {
@@ -1159,6 +1171,307 @@ func (s *E2ETestSuite) TestCapacityReservation() {
 	s.verifyOciNodeClassStatusCapacityReservation(nodeClass, nil)
 	s.t.Log("removing capacity reservation removes the capacity reservation status in nodeclass")
 
+}
+
+// TestCapacityReservationFull fills a capacity reservation outside Karpenter after KPO has resolved
+// it with a free slot, as another cluster sharing the reservation would, then scales up a workload
+// that prefers the reservation. KPO must give up the full reservation and the pod must run on the
+// on-demand overflow NodePool within the fallback timeout, without a KPO restart.
+func (s *E2ETestSuite) TestCapacityReservationFull() {
+	cfg := s.testConfig.CapacityReservationFullTest
+	if cfg.UnusedCapacityReservationName == "" {
+		s.t.Log("Skipping CapacityReservationFull test because " +
+			"CapacityReservationFullTest.UnusedCapacityReservationName is empty")
+		return
+	}
+	karpenterNamespace := lo.CoalesceOrEmpty(cfg.KarpenterNamespace, "karpenter")
+	fallbackTimeout := time.Duration(lo.CoalesceOrEmpty(cfg.FallbackTimeoutMinutes, 10)) * time.Minute
+
+	s.t.Run("CapacityReservationFull", func(t *testing.T) {
+		reservation := s.getUnusedCapacityReservation(t, cfg.UnusedCapacityReservationName)
+		reservedConfig := reservation.InstanceReservationConfigs[0]
+
+		s.createCapacityReservationFullNodeClass(t, lo.CoalesceOrEmpty(cfg.NodeClassToCopy, s.testConfig.OCINodeClass.Name),
+			cfg.UnusedCapacityReservationName, reservedConfig)
+		s.createCapacityReservationFullNodePool(t, "reserved", *reservedConfig.InstanceShape,
+			karpenterv1.CapacityTypeReserved, 100)
+		overflowPool := s.createCapacityReservationFullNodePool(t, "overflow", *reservedConfig.InstanceShape,
+			karpenterv1.CapacityTypeOnDemand, 50)
+		s.waitForNodeClassCapacityReservation(t, capacityReservationFullName, *reservation.Id)
+
+		s.fillCapacityReservation(t, cfg, reservation)
+		karpenterPodsBefore := s.karpenterPodRestarts(t, karpenterNamespace)
+
+		scaledUpAt := time.Now()
+		s.createCapacityReservationFullDeployment(t)
+		node := s.waitForCapacityReservationFullPodNode(t, fallbackTimeout)
+		t.Logf("pod running on node %s (NodePool %s, capacity type %s) %s after scale-up", node.Name,
+			node.Labels[NodePoolLabel], node.Labels[karpenterv1.CapacityTypeLabelKey],
+			time.Since(scaledUpAt).Round(time.Second))
+
+		require.Equal(t, overflowPool, node.Labels[NodePoolLabel], "pod should run on the overflow NodePool")
+		require.Equal(t, karpenterv1.CapacityTypeOnDemand, node.Labels[karpenterv1.CapacityTypeLabelKey])
+		instance, err := s.getInstance(node)
+		require.NoError(t, err, "should be able to get the overflow instance")
+		require.Nil(t, instance.CapacityReservationId, "overflow instance should not be in a capacity reservation")
+		require.Equal(t, karpenterPodsBefore, s.karpenterPodRestarts(t, karpenterNamespace),
+			"KPO should recover without a restart")
+	})
+}
+
+const (
+	capacityReservationFullName  = "e2e-capacity-reservation-full"
+	capacityReservationFullLabel = "karpenter-e2e/capacity-reservation-full"
+)
+
+func (s *E2ETestSuite) getUnusedCapacityReservation(t *testing.T,
+	displayName string) ocicore.ComputeCapacityReservation {
+	reservationId := s.findActiveCapacityReservation(t, displayName)
+
+	// A filler instance from an earlier run can still count while it terminates.
+	var reservation ocicore.ComputeCapacityReservation
+	require.Eventually(t, func() bool {
+		getResp, err := s.computeClient.GetComputeCapacityReservation(s.ctx,
+			ocicore.GetComputeCapacityReservationRequest{CapacityReservationId: reservationId})
+		if err != nil {
+			return false
+		}
+		reservation = getResp.ComputeCapacityReservation
+		return lo.EveryBy(reservation.InstanceReservationConfigs, func(c ocicore.InstanceReservationConfig) bool {
+			return *c.UsedCount == 0
+		})
+	}, ResourceCreationTimeout, PollInterval, "capacity reservation %s should have no instance in use", displayName)
+	require.Len(t, reservation.InstanceReservationConfigs, 1,
+		"capacity reservation %s should have exactly one instance configuration", displayName)
+	return reservation
+}
+
+func (s *E2ETestSuite) findActiveCapacityReservation(t *testing.T, displayName string) *string {
+	request := ocicore.ListComputeCapacityReservationsRequest{CompartmentId: &s.testConfig.CompartmentID}
+	for {
+		listResp, err := s.computeClient.ListComputeCapacityReservations(s.ctx, request)
+		require.NoError(t, err, "should be able to list capacity reservations")
+		if summary, found := lo.Find(listResp.Items, func(item ocicore.ComputeCapacityReservationSummary) bool {
+			return *item.DisplayName == displayName &&
+				item.LifecycleState == ocicore.ComputeCapacityReservationLifecycleStateActive
+		}); found {
+			return summary.Id
+		}
+		if listResp.OpcNextPage == nil {
+			require.FailNow(t, "capacity reservation not found",
+				"capacity reservation %s should be active in %s", displayName, s.testConfig.CompartmentID)
+		}
+		request.Page = listResp.OpcNextPage
+	}
+}
+
+func (s *E2ETestSuite) createCapacityReservationFullNodeClass(t *testing.T, baseNodeClassName string,
+	reservationName string, reservedConfig ocicore.InstanceReservationConfig) {
+	base, err := s.GetOciNodeClass(baseNodeClassName)
+	require.NoError(t, err, "should be able to get base OCINodeClass %s", baseNodeClassName)
+
+	spec := base.Spec.DeepCopy()
+	spec.CapacityReservationConfigs = []*ociv1beta1.CapacityReservationConfig{{
+		CapacityReservationFilter: &ociv1beta1.OciResourceSelectorTerm{
+			CompartmentId: lo.ToPtr(s.testConfig.CompartmentID),
+			DisplayName:   lo.ToPtr(reservationName),
+		},
+	}}
+	spec.ShapeConfigs = nil
+	if shapeConfig := reservedConfig.InstanceShapeConfig; shapeConfig != nil {
+		spec.ShapeConfigs = []*ociv1beta1.ShapeConfig{{Ocpus: shapeConfig.Ocpus, MemoryInGbs: shapeConfig.MemoryInGBs}}
+	}
+
+	nodeClass := &ociv1beta1.OCINodeClass{ObjectMeta: metav1.ObjectMeta{Name: capacityReservationFullName}, Spec: *spec}
+	require.NoError(t, s.ctrlClient.Create(s.ctx, nodeClass), "should be able to create OCINodeClass")
+	t.Cleanup(func() {
+		if err := s.deleteClusterScopedByName(capacityReservationFullName, func() client.Object {
+			return &ociv1beta1.OCINodeClass{}
+		}); err != nil && !apierrors.IsNotFound(err) {
+			t.Errorf("failed to delete OCINodeClass %s: %v", capacityReservationFullName, err)
+		}
+	})
+}
+
+// createCapacityReservationFullNodePool creates a NodePool of the reserved shape and capacity type
+// on the test's OCINodeClass, taints it so only the test's workload lands there, and deletes it and
+// its NodeClaims when the test ends. It returns the NodePool name.
+func (s *E2ETestSuite) createCapacityReservationFullNodePool(t *testing.T, suffix string, shape string,
+	capacityType string, weight int32) string {
+	name := capacityReservationFullName + "-" + suffix
+	consolidateAfter := time.Minute
+	nodePool := &karpenterv1.NodePool{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec: karpenterv1.NodePoolSpec{
+			Template: karpenterv1.NodeClaimTemplate{
+				ObjectMeta: karpenterv1.ObjectMeta{Labels: map[string]string{capacityReservationFullLabel: TrueStr}},
+				Spec: karpenterv1.NodeClaimTemplateSpec{
+					Requirements: []karpenterv1.NodeSelectorRequirementWithMinValues{
+						{Key: ociv1beta1.OciInstanceShape, Operator: corev1.NodeSelectorOpIn, Values: []string{shape}},
+						{Key: karpenterv1.CapacityTypeLabelKey, Operator: corev1.NodeSelectorOpIn,
+							Values: []string{capacityType}},
+					},
+					Taints: []corev1.Taint{{Key: capacityReservationFullLabel, Value: TrueStr,
+						Effect: corev1.TaintEffectNoSchedule}},
+					NodeClassRef: &karpenterv1.NodeClassReference{Kind: "OCINodeClass",
+						Name: capacityReservationFullName, Group: "oci.oraclecloud.com"},
+				},
+			},
+			Disruption: karpenterv1.Disruption{
+				ConsolidationPolicy: karpenterv1.ConsolidationPolicyWhenEmpty,
+				ConsolidateAfter:    karpenterv1.NillableDuration{Duration: &consolidateAfter},
+			},
+			Weight: lo.ToPtr(weight),
+		},
+	}
+	require.NoError(t, s.ctrlClient.Create(s.ctx, nodePool), "should be able to create NodePool %s", name)
+	t.Cleanup(func() {
+		s.deleteNodeClaimsOfNodePool(t, name)
+		if err := s.deleteClusterScopedByName(name, func() client.Object {
+			return &karpenterv1.NodePool{}
+		}); err != nil && !apierrors.IsNotFound(err) {
+			t.Errorf("failed to delete NodePool %s: %v", name, err)
+		}
+	})
+	return name
+}
+
+func (s *E2ETestSuite) deleteNodeClaimsOfNodePool(t *testing.T, nodePoolName string) {
+	labels := client.MatchingLabels{NodePoolLabel: nodePoolName}
+	var nodeClaims karpenterv1.NodeClaimList
+	require.NoError(t, s.ctrlClient.List(s.ctx, &nodeClaims, labels))
+	for i := range nodeClaims.Items {
+		if err := s.ctrlClient.Delete(s.ctx, &nodeClaims.Items[i]); err != nil && !apierrors.IsNotFound(err) {
+			t.Errorf("failed to delete NodeClaim %s: %v", nodeClaims.Items[i].Name, err)
+		}
+	}
+	require.Eventually(t, func() bool {
+		var remaining karpenterv1.NodeClaimList
+		return s.ctrlClient.List(s.ctx, &remaining, labels) == nil && len(remaining.Items) == 0
+	}, TestTimeout, PollInterval, "NodeClaims of NodePool %s should be deleted", nodePoolName)
+}
+
+func (s *E2ETestSuite) waitForNodeClassCapacityReservation(t *testing.T, nodeClassName string,
+	reservationId string) {
+	require.Eventually(t, func() bool {
+		nodeClass, err := s.GetOciNodeClass(nodeClassName)
+		return err == nil && lo.ContainsBy(nodeClass.Status.CapacityReservations,
+			func(r ociv1beta1.CapacityReservation) bool { return r.CapacityReservationId == reservationId })
+	}, ResourceCreationTimeout, PollInterval, "OCINodeClass %s should resolve capacity reservation %s",
+		nodeClassName, reservationId)
+}
+
+// fillCapacityReservation takes every slot of the reservation with an instance that never joins the
+// cluster, and terminates it when the test ends.
+func (s *E2ETestSuite) fillCapacityReservation(t *testing.T, cfg CapacityReservationFullTestConfig,
+	reservation ocicore.ComputeCapacityReservation) {
+	reservedConfig := reservation.InstanceReservationConfigs[0]
+	details := ocicore.LaunchInstanceDetails{
+		AvailabilityDomain:    reservation.AvailabilityDomain,
+		CompartmentId:         reservation.CompartmentId,
+		CapacityReservationId: reservation.Id,
+		FaultDomain:           reservedConfig.FaultDomain,
+		Shape:                 reservedConfig.InstanceShape,
+		DisplayName:           lo.ToPtr(capacityReservationFullName + "-filler"),
+		SourceDetails:         ocicore.InstanceSourceViaImageDetails{ImageId: lo.ToPtr(cfg.FillerInstanceImageId)},
+		CreateVnicDetails: &ocicore.CreateVnicDetails{
+			SubnetId:       lo.ToPtr(cfg.FillerInstanceSubnetId),
+			AssignPublicIp: lo.ToPtr(false),
+		},
+	}
+	if shapeConfig := reservedConfig.InstanceShapeConfig; shapeConfig != nil {
+		details.ShapeConfig = &ocicore.LaunchInstanceShapeConfigDetails{
+			Ocpus: shapeConfig.Ocpus, MemoryInGBs: shapeConfig.MemoryInGBs}
+	}
+
+	for range *reservedConfig.ReservedCount {
+		launchResp, err := s.computeClient.LaunchInstance(s.ctx,
+			ocicore.LaunchInstanceRequest{LaunchInstanceDetails: details})
+		require.NoError(t, err, "should be able to launch an instance into capacity reservation %s", *reservation.Id)
+		fillerId := launchResp.Instance.Id
+		t.Logf("launched instance %s outside Karpenter into capacity reservation %s", *fillerId, *reservation.Id)
+		t.Cleanup(func() {
+			_, err := s.computeClient.TerminateInstance(s.ctx, ocicore.TerminateInstanceRequest{
+				InstanceId: fillerId, PreserveBootVolume: lo.ToPtr(false)})
+			if err != nil {
+				t.Errorf("failed to terminate instance %s: %v", *fillerId, err)
+			}
+		})
+	}
+
+	require.Eventually(t, func() bool {
+		getResp, err := s.computeClient.GetComputeCapacityReservation(s.ctx,
+			ocicore.GetComputeCapacityReservationRequest{CapacityReservationId: reservation.Id})
+		return err == nil && *getResp.InstanceReservationConfigs[0].UsedCount >= *reservedConfig.ReservedCount
+	}, ResourceCreationTimeout, PollInterval, "capacity reservation %s should be full", *reservation.Id)
+}
+
+// karpenterPodRestarts maps each KPO controller pod UID to its container restart count, so two
+// snapshots differ when a pod was replaced or restarted.
+func (s *E2ETestSuite) karpenterPodRestarts(t *testing.T, namespace string) map[string]int32 {
+	var pods corev1.PodList
+	require.NoError(t, s.ctrlClient.List(s.ctx, &pods, client.InNamespace(namespace),
+		client.MatchingLabels{"app.kubernetes.io/name": "karpenter"}), "should be able to list KPO pods")
+	require.NotEmpty(t, pods.Items, "KPO pods should run in namespace %s", namespace)
+	restarts := make(map[string]int32, len(pods.Items))
+	for _, pod := range pods.Items {
+		restarts[string(pod.UID)] = lo.SumBy(pod.Status.ContainerStatuses,
+			func(c corev1.ContainerStatus) int32 { return c.RestartCount })
+	}
+	return restarts
+}
+
+func (s *E2ETestSuite) createCapacityReservationFullDeployment(t *testing.T) {
+	cpuRequest := resource.MustParse(lo.CoalesceOrEmpty(s.testConfig.TestDeployment.CPUReq, "100m"))
+	labels := map[string]string{"app": capacityReservationFullName}
+	deployment := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: capacityReservationFullName, Namespace: s.testConfig.Namespace},
+		Spec: appsv1.DeploymentSpec{
+			Replicas: lo.ToPtr(int32(1)),
+			Selector: &metav1.LabelSelector{MatchLabels: labels},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: labels},
+				Spec: corev1.PodSpec{
+					TerminationGracePeriodSeconds: lo.ToPtr(int64(0)),
+					NodeSelector:                  map[string]string{capacityReservationFullLabel: TrueStr},
+					Tolerations: []corev1.Toleration{{Key: capacityReservationFullLabel, Operator: corev1.TolerationOpEqual,
+						Value: TrueStr, Effect: corev1.TaintEffectNoSchedule}},
+					Containers: []corev1.Container{{
+						Name:      capacityReservationFullName,
+						Image:     s.testConfig.TestDeployment.Image,
+						Command:   []string{"/bin/sh", "-c", "while true; do sleep 5; done"},
+						Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: cpuRequest}},
+					}},
+				},
+			},
+		},
+	}
+	require.NoError(t, s.ctrlClient.Create(s.ctx, deployment), "should be able to create Deployment")
+	t.Cleanup(func() {
+		if err := s.ctrlClient.Delete(s.ctx, deployment); err != nil && !apierrors.IsNotFound(err) {
+			t.Errorf("failed to delete Deployment %s: %v", capacityReservationFullName, err)
+		}
+	})
+}
+
+func (s *E2ETestSuite) waitForCapacityReservationFullPodNode(t *testing.T, timeout time.Duration) *corev1.Node {
+	var node corev1.Node
+	err := wait.PollUntilContextTimeout(s.ctx, PollInterval, timeout, true, func(context.Context) (bool, error) {
+		var pods corev1.PodList
+		if err := s.ctrlClient.List(s.ctx, &pods, client.InNamespace(s.testConfig.Namespace),
+			client.MatchingLabels{"app": capacityReservationFullName}); err != nil {
+			return false, nil
+		}
+		pod, running := lo.Find(pods.Items, func(p corev1.Pod) bool {
+			return p.Status.Phase == corev1.PodRunning && p.Spec.NodeName != ""
+		})
+		if !running {
+			return false, nil
+		}
+		return s.ctrlClient.Get(s.ctx, client.ObjectKey{Name: pod.Spec.NodeName}, &node) == nil, nil
+	})
+	require.NoError(t, err, "pod should run on other capacity within %s", timeout)
+	return &node
 }
 
 func (s *E2ETestSuite) TestComputeCluster() {

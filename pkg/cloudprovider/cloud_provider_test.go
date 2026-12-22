@@ -1143,6 +1143,246 @@ var _ = Describe("CloudProvider Unit Tests", func() {
 			Expect(createErr.ConditionReason).To(Equal("LaunchInstanceFailed"))
 		})
 
+		DescribeTable("should classify a launch rejected with 400 InvalidParameter by its message",
+			func(launchErr error, wantInsufficientCapacity bool) {
+				cp := newUnitTestCloudProvider(unitTestCloudProviderOptions{
+					kubeClient:    kubeClient,
+					instanceTypes: []*instancetype.OciInstanceType{instanceA},
+					imageProvider: &FakeImageProvider{
+						ResolveImageForShapeFn: func(_ context.Context, _ *v1beta1.ImageConfig,
+							_ string) (*image.ImageResolveResult, error) {
+							return imageResult, nil
+						},
+					},
+					instanceProvider: &FakeInstanceProvider{
+						LaunchInstanceFn: func(_ context.Context, _ *v1.NodeClaim, _ *v1beta1.OCINodeClass,
+							_ *instancetype.OciInstanceType, _ *image.ImageResolveResult, _ *network.NetworkResolveResult,
+							_ *kms.KmsKeyResolveResult, _ *placement.Proposal) (*instance.InstanceInfo, error) {
+							return nil, launchErr
+						},
+					},
+				})
+
+				_, err := cp.Create(ctx, nodeClaim)
+				Expect(cloudprovider.IsInsufficientCapacityError(err)).To(Equal(wantInsufficientCapacity))
+				var createErr *cloudprovider.CreateError
+				Expect(errors.As(err, &createErr)).To(Equal(!wantInsufficientCapacity))
+			},
+			Entry("full capacity reservation",
+				instance.CapacityReservationFullError{Err: fakeServiceError{statusCode: 400, code: "InvalidParameter",
+					message: "no available capacity on the requested Reservation"}},
+				true),
+			Entry("unrelated invalid parameter",
+				fakeServiceError{statusCode: 400, code: "InvalidParameter",
+					message: "Shape VM.Standard.E5.Flex is not valid for image"},
+				false),
+		)
+
+		It("should return insufficient capacity when a sync leaves the next instance type without a reservation", func() {
+			const (
+				smallReservation = "ocid1.capacityreservation.oc1..small"
+				largeReservation = "ocid1.capacityreservation.oc1..large"
+				reservedShape    = "VM.Standard.E5.Flex"
+			)
+			sizes := map[string][2]float32{smallReservation: {1, 8}, largeReservation: {2, 16}}
+			usedCount := map[string]int64{smallReservation: 0, largeReservation: 0}
+			reservation := func(id string) ocicore.ComputeCapacityReservation {
+				return ocicore.ComputeCapacityReservation{
+					Id:                 lo.ToPtr(id),
+					DisplayName:        lo.ToPtr(id),
+					AvailabilityDomain: lo.ToPtr("tenancy:PHX-AD-1"),
+					CompartmentId:      lo.ToPtr("ocid1.compartment.oc1..test"),
+					FreeformTags:       map[string]string{"kpo-test": "true"},
+					LifecycleState:     ocicore.ComputeCapacityReservationLifecycleStateActive,
+					InstanceReservationConfigs: []ocicore.InstanceReservationConfig{{
+						InstanceShape: lo.ToPtr(reservedShape),
+						InstanceShapeConfig: &ocicore.InstanceReservationShapeConfigDetails{
+							Ocpus: lo.ToPtr(sizes[id][0]), MemoryInGBs: lo.ToPtr(sizes[id][1])},
+						ReservedCount: lo.ToPtr(int64(1)),
+						UsedCount:     lo.ToPtr(usedCount[id]),
+					}},
+				}
+			}
+			compute := &fakes.FakeCompute{
+				OnGetComputeCapacityReservation: func(_ context.Context,
+					req ocicore.GetComputeCapacityReservationRequest) (ocicore.GetComputeCapacityReservationResponse, error) {
+					return ocicore.GetComputeCapacityReservationResponse{
+						ComputeCapacityReservation: reservation(*req.CapacityReservationId)}, nil
+				},
+				OnListComputeCapacityReservations: func(_ context.Context,
+					_ ocicore.ListComputeCapacityReservationsRequest) (ocicore.ListComputeCapacityReservationsResponse, error) {
+					return ocicore.ListComputeCapacityReservationsResponse{
+						Items: lo.Map([]string{smallReservation, largeReservation},
+							func(id string, _ int) ocicore.ComputeCapacityReservationSummary {
+								r := reservation(id)
+								return ocicore.ComputeCapacityReservationSummary{Id: r.Id, DisplayName: r.DisplayName,
+									AvailabilityDomain: r.AvailabilityDomain, CompartmentId: r.CompartmentId,
+									FreeformTags: r.FreeformTags, LifecycleState: r.LifecycleState}
+							}),
+					}, nil
+				},
+			}
+			capResProvider := capacityreservation.NewProvider(ctx, compute, "ocid1.compartment.oc1..test")
+			reservedNodeClass := nodeClass.DeepCopy()
+			reservedNodeClass.Spec.CapacityReservationConfigs = []*v1beta1.CapacityReservationConfig{{
+				CapacityReservationFilter: &v1beta1.OciResourceSelectorTerm{
+					FreeformTags: map[string]string{"kpo-test": "true"}},
+			}}
+			reservedNodeClass.StatusConditions().SetTrue(v1beta1.ConditionTypeCapacityReservation)
+			for i := range reservedNodeClass.Status.Conditions {
+				reservedNodeClass.Status.Conditions[i].ObservedGeneration = reservedNodeClass.Generation
+			}
+			_, err := capResProvider.ResolveCapacityReservations(ctx, reservedNodeClass.Spec.CapacityReservationConfigs)
+			Expect(err).ToNot(HaveOccurred())
+
+			// another cluster fills both reservations after this provider cached them with a free slot
+			usedCount[smallReservation], usedCount[largeReservation] = 1, 1
+
+			reservedInstanceType := func(reservationID string, price float64) *instancetype.OciInstanceType {
+				ocpus, memoryInGbs := sizes[reservationID][0], sizes[reservationID][1]
+				name := fmt.Sprintf("%s.%.0fo.%.0fg", reservedShape, ocpus, memoryInGbs)
+				it := testInstanceType(name, price)
+				it.Shape = reservedShape
+				it.Ocpu, it.MemoryInGbs, it.SupportShapeConfig = lo.ToPtr(ocpus), lo.ToPtr(memoryInGbs), true
+				it.Offerings = []*cloudprovider.Offering{{
+					Requirements: scheduling.NewRequirements(
+						scheduling.NewRequirement(corev1.LabelInstanceTypeStable, corev1.NodeSelectorOpIn, name),
+						scheduling.NewRequirement(v1.CapacityTypeLabelKey, corev1.NodeSelectorOpIn, v1.CapacityTypeReserved),
+						scheduling.NewRequirement(corev1.LabelTopologyZone, corev1.NodeSelectorOpIn, "PHX-AD-1"),
+						scheduling.NewRequirement(cloudprovider.ReservationIDLabel, corev1.NodeSelectorOpIn,
+							capacityreservation.OcidToLabelValue(reservationID)),
+					),
+					Price:               price,
+					Available:           true,
+					ReservationCapacity: 1,
+				}}
+				return it
+			}
+			identityProvider := lo.Must(identity.NewProvider(ctx, nodeClassClusterCompartmentID, fakes.NewFakeIdentityClient()))
+			launches := 0
+			cp := newUnitTestCloudProvider(unitTestCloudProviderOptions{
+				kubeClient: newFakeKubeClient(reservedNodeClass, nodePool),
+				instanceTypes: []*instancetype.OciInstanceType{
+					reservedInstanceType(smallReservation, 1),
+					reservedInstanceType(largeReservation, 2),
+				},
+				capacityReservationProvider: capResProvider,
+				placementProvider:           lo.Must(placement.NewProvider(ctx, capResProvider, nil, nil, identityProvider)),
+				instanceProvider: &FakeInstanceProvider{
+					LaunchInstanceFn: func(_ context.Context, _ *v1.NodeClaim, _ *v1beta1.OCINodeClass,
+						_ *instancetype.OciInstanceType, _ *image.ImageResolveResult, _ *network.NetworkResolveResult,
+						_ *kms.KmsKeyResolveResult, _ *placement.Proposal) (*instance.InstanceInfo, error) {
+						launches++
+						return nil, instance.CapacityReservationFullError{Err: fakeServiceError{statusCode: 400,
+							code: "InvalidParameter", message: "no available capacity on the requested Reservation"}}
+					},
+				},
+			})
+			reservedClaim := testNodeClaim(reservedNodeClass.Name)
+			reservedClaim.Spec.Requirements = []v1.NodeSelectorRequirementWithMinValues{{
+				Key: v1.CapacityTypeLabelKey, Operator: corev1.NodeSelectorOpIn, Values: []string{v1.CapacityTypeReserved},
+			}}
+
+			_, err = cp.Create(ctx, reservedClaim)
+
+			Expect(cloudprovider.IsInsufficientCapacityError(err)).To(BeTrue(), "got %v", err)
+			Expect(launches).To(Equal(1), "only the first instance type's reservation should be tried")
+		})
+
+		DescribeTable("should stop offering a capacity reservation that a launch found full",
+			func(configs []*v1beta1.CapacityReservationConfig) {
+				const (
+					fullReservation = "ocid1.capacityreservation.oc1..full"
+					freeReservation = "ocid1.capacityreservation.oc1..free"
+					reservedShape   = "VM.Standard.E5.Flex"
+				)
+				ocpus, memoryInGbs := lo.ToPtr(float32(1)), lo.ToPtr(float32(8))
+				usedCount := map[string]int64{fullReservation: 0, freeReservation: 0}
+				reservation := func(id string) ocicore.ComputeCapacityReservation {
+					return ocicore.ComputeCapacityReservation{
+						Id:                 lo.ToPtr(id),
+						DisplayName:        lo.ToPtr(id),
+						AvailabilityDomain: lo.ToPtr("tenancy:PHX-AD-1"),
+						CompartmentId:      lo.ToPtr("ocid1.compartment.oc1..test"),
+						FreeformTags:       map[string]string{"kpo-test": "true"},
+						LifecycleState:     ocicore.ComputeCapacityReservationLifecycleStateActive,
+						InstanceReservationConfigs: []ocicore.InstanceReservationConfig{{
+							InstanceShape:       lo.ToPtr(reservedShape),
+							InstanceShapeConfig: &ocicore.InstanceReservationShapeConfigDetails{Ocpus: ocpus, MemoryInGBs: memoryInGbs},
+							ReservedCount:       lo.ToPtr(int64(1)),
+							UsedCount:           lo.ToPtr(usedCount[id]),
+						}},
+					}
+				}
+				compute := &fakes.FakeCompute{
+					OnGetComputeCapacityReservation: func(_ context.Context,
+						req ocicore.GetComputeCapacityReservationRequest) (ocicore.GetComputeCapacityReservationResponse, error) {
+						return ocicore.GetComputeCapacityReservationResponse{
+							ComputeCapacityReservation: reservation(*req.CapacityReservationId)}, nil
+					},
+					OnListComputeCapacityReservations: func(_ context.Context,
+						_ ocicore.ListComputeCapacityReservationsRequest) (ocicore.ListComputeCapacityReservationsResponse, error) {
+						return ocicore.ListComputeCapacityReservationsResponse{
+							Items: lo.Map([]string{fullReservation, freeReservation},
+								func(id string, _ int) ocicore.ComputeCapacityReservationSummary {
+									r := reservation(id)
+									return ocicore.ComputeCapacityReservationSummary{Id: r.Id, DisplayName: r.DisplayName,
+										AvailabilityDomain: r.AvailabilityDomain, CompartmentId: r.CompartmentId,
+										FreeformTags: r.FreeformTags, LifecycleState: r.LifecycleState}
+								}),
+						}, nil
+					},
+				}
+				capResProvider := capacityreservation.NewProvider(ctx, compute, "ocid1.compartment.oc1..test")
+				freeSlots := func() map[string]int64 {
+					resolved, err := capResProvider.ResolveCapacityReservations(ctx, configs)
+					Expect(err).ToNot(HaveOccurred())
+					return lo.SliceToMap(resolved, func(rr capacityreservation.ResolveResult) (string, int64) {
+						avail := rr.AvailabilityForShape(reservedShape, ocpus, memoryInGbs, true)[""]
+						return rr.Ocid, avail.Total - avail.Used
+					})
+				}
+				Expect(freeSlots()).To(Equal(map[string]int64{fullReservation: 1, freeReservation: 1}))
+
+				// another cluster takes the last slot after this provider cached the reservation
+				usedCount[fullReservation] = 1
+
+				cp := newUnitTestCloudProvider(unitTestCloudProviderOptions{
+					kubeClient:                  kubeClient,
+					instanceTypes:               []*instancetype.OciInstanceType{instanceA},
+					capacityReservationProvider: capResProvider,
+					placementProvider: &FakePlacementProvider{
+						PlaceInstanceFn: func(_ context.Context, _ *v1.NodeClaim, _ *v1beta1.OCINodeClass,
+							_ *instancetype.OciInstanceType, placeFunc func(*placement.Proposal) error) error {
+							return placeFunc(&placement.Proposal{Ad: "tenancy:PHX-AD-1",
+								CapacityReservationId: lo.ToPtr(fullReservation)})
+						},
+					},
+					instanceProvider: &FakeInstanceProvider{
+						LaunchInstanceFn: func(_ context.Context, _ *v1.NodeClaim, _ *v1beta1.OCINodeClass,
+							_ *instancetype.OciInstanceType, _ *image.ImageResolveResult, _ *network.NetworkResolveResult,
+							_ *kms.KmsKeyResolveResult, _ *placement.Proposal) (*instance.InstanceInfo, error) {
+							return nil, instance.CapacityReservationFullError{Err: fakeServiceError{statusCode: 400,
+								code: "InvalidParameter", message: "no available capacity on the requested Reservation"}}
+						},
+					},
+				})
+
+				_, err := cp.Create(ctx, nodeClaim)
+				Expect(cloudprovider.IsInsufficientCapacityError(err)).To(BeTrue())
+
+				Expect(freeSlots()).To(Equal(map[string]int64{fullReservation: 0, freeReservation: 1}))
+			},
+			Entry("reservations configured by id", []*v1beta1.CapacityReservationConfig{
+				{CapacityReservationId: lo.ToPtr("ocid1.capacityreservation.oc1..full")},
+				{CapacityReservationId: lo.ToPtr("ocid1.capacityreservation.oc1..free")},
+			}),
+			Entry("reservations configured by filter", []*v1beta1.CapacityReservationConfig{
+				{CapacityReservationFilter: &v1beta1.OciResourceSelectorTerm{
+					FreeformTags: map[string]string{"kpo-test": "true"}}},
+			}),
+		)
+
 		It("should return insufficient capacity when all instance types are out of host capacity", func() {
 			launchCount := 0
 			cp := newUnitTestCloudProvider(unitTestCloudProviderOptions{

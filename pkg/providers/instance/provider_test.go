@@ -2015,6 +2015,118 @@ func TestProvider_LaunchInstance_WorkRequestOutOfHostCapacity(t *testing.T) {
 	assert.Equal(t, capacityMetricBefore+1, capacityMetric.GetCounter().GetValue())
 }
 
+func TestProvider_LaunchInstance_CapacityReservationFull(t *testing.T) {
+	reservationProposal := func() *placement.Proposal {
+		pr := minimalPlacement()
+		pr.CapacityReservationId = lo.ToPtr("ocid1.capacityreservation.oc1..full")
+		return pr
+	}
+	reservedInstanceType := func() *instancetype.OciInstanceType {
+		return &instancetype.OciInstanceType{
+			InstanceType: cloudprovider.InstanceType{
+				Name:      testShapeE4Flex,
+				Offerings: cloudprovider.Offerings{makeOfferingWithCapType(corev1.CapacityTypeReserved)},
+			},
+			Shape: testShapeE4Flex,
+		}
+	}
+	newProvider := func(t *testing.T, fc *fakes.FakeCompute, fwr *fakes.FakeWorkRequest) *DefaultProvider {
+		imdsp, err := instancemeta.NewProvider(context.TODO(), "10.0.0.1", []byte("CA"), ipV4SingleStack)
+		require.NoError(t, err)
+		return &DefaultProvider{
+			computeClient:        fc,
+			workRequestClient:    fwr,
+			instanceMetaProvider: imdsp,
+			clusterCompartmentId: "ocid1.compartment.oc1..parent",
+			launchTimeoutVM:      10 * time.Minute,
+			launchTimeoutBM:      20 * time.Minute,
+			pollInterval:         time.Millisecond,
+		}
+	}
+	capacityMetricLabels := func(pr *placement.Proposal) map[string]string {
+		return map[string]string{
+			metrics.CapacityTypeLabel:       corev1.CapacityTypeReserved,
+			metrics.ShapeLabel:              testShapeE4Flex,
+			metrics.AvailabilityDomainLabel: pr.Ad,
+			metrics.FaultDomainLabel:        lo.FromPtr(pr.Fd),
+		}
+	}
+
+	t.Run("launch rejected synchronously is a skippable capacity error", func(t *testing.T) {
+		fc := &fakes.FakeCompute{LaunchErr: capacityReservationFullError()}
+		p := newProvider(t, fc, &fakes.FakeWorkRequest{})
+		pr := reservationProposal()
+		capacityMetricBefore := metricCounterValue(t, "capacity_errors_total", capacityMetricLabels(pr))
+
+		_, err := p.LaunchInstance(context.TODO(), minimalNodeClaim(), minimalNodeClass(), reservedInstanceType(),
+			minimalImageResolve(), minimalNetworkResolve(), nil, pr)
+
+		require.Error(t, err)
+		assert.True(t, IsCapacityReservationFullError(err))
+		assert.True(t, IsSkippableLaunchError(err, false))
+		assert.Equal(t, capacityMetricBefore+1,
+			metricCounterValue(t, "capacity_errors_total", capacityMetricLabels(pr)))
+	})
+
+	t.Run("launch rejected by the work request is a skippable capacity error", func(t *testing.T) {
+		fc := &fakes.FakeCompute{}
+		fc.OnLaunch = func(ctx context.Context, r ocicore.LaunchInstanceRequest) (ocicore.LaunchInstanceResponse, error) {
+			return ocicore.LaunchInstanceResponse{
+				Instance: ocicore.Instance{Id: lo.ToPtr("ocid1.instance.oc1..new")},
+				Etag:     lo.ToPtr("etag-new"),
+				RawResponse: &http.Response{
+					StatusCode: 200,
+					Header:     http.Header{"Opc-Work-Request-Id": []string{"wr-launch-full"}},
+				},
+			}, nil
+		}
+		fwr := &fakes.FakeWorkRequest{
+			GetResp: ociwr.GetWorkRequestResponse{
+				WorkRequest: ociwr.WorkRequest{
+					Status:       ociwr.WorkRequestStatusFailed,
+					TimeFinished: &common.SDKTime{Time: time.Now()},
+					TimeStarted:  &common.SDKTime{Time: time.Now()},
+				},
+			},
+			ListErrorsResp: ociwr.ListWorkRequestErrorsResponse{
+				Items: []ociwr.WorkRequestError{{
+					Code:      lo.ToPtr("InvalidParameter"),
+					Message:   lo.ToPtr("no available capacity on the requested Reservation"),
+					Timestamp: &common.SDKTime{Time: time.Now()},
+				}},
+			},
+		}
+		p := newProvider(t, fc, fwr)
+		pr := reservationProposal()
+		capacityMetricBefore := metricCounterValue(t, "capacity_errors_total", capacityMetricLabels(pr))
+
+		_, err := p.LaunchInstance(context.TODO(), minimalNodeClaim(), minimalNodeClass(), reservedInstanceType(),
+			minimalImageResolve(), minimalNetworkResolve(), nil, pr)
+
+		require.Error(t, err)
+		assert.True(t, IsCapacityReservationFullError(err))
+		assert.True(t, IsSkippableLaunchError(err, false))
+		assert.Equal(t, capacityMetricBefore+1,
+			metricCounterValue(t, "capacity_errors_total", capacityMetricLabels(pr)))
+	})
+
+	t.Run("unrelated invalid parameter is not a capacity error", func(t *testing.T) {
+		fc := &fakes.FakeCompute{LaunchErr: fakeServiceError{
+			httpStatus: http.StatusBadRequest,
+			code:       "InvalidParameter",
+			message:    "Shape VM.Standard.E4.Flex is not valid for image",
+		}}
+		p := newProvider(t, fc, &fakes.FakeWorkRequest{})
+
+		_, err := p.LaunchInstance(context.TODO(), minimalNodeClaim(), minimalNodeClass(), reservedInstanceType(),
+			minimalImageResolve(), minimalNetworkResolve(), nil, reservationProposal())
+
+		require.Error(t, err)
+		assert.False(t, IsCapacityReservationFullError(err))
+		assert.False(t, IsSkippableLaunchError(err, false))
+	})
+}
+
 func TestProvider_LaunchInstance_Timeout(t *testing.T) {
 	fc := &fakes.FakeCompute{}
 	fwr := &fakes.FakeWorkRequest{}
