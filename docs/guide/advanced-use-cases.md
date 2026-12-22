@@ -90,9 +90,19 @@ KPO maps the Karpenter `reserved` capacity type to OCI **capacity reservations**
 
 #### On-demand capacity and default reservations
 
-For an on-demand NodePool, omit `spec.capacityReservationConfigs` from the OCINodeClass. KPO sends `"capacityReservationId": ""` to OCI Compute on every on-demand launch, including fallback from spot. This prevents OCI from using the availability domain's default reservation. A single entry with `capacityReservationId: ""` also opts out. Do not combine that entry with other reservation IDs or filters.
+Omit `spec.capacityReservationConfigs` to keep OCI's default behavior. For an on-demand placement, OCI can use an eligible default reservation in the availability domain. If no slot matches, OCI uses on-demand capacity.
 
-If you previously relied on automatic use of a default reservation, configure it explicitly as shown above and allow `reserved` capacity in the NodePool. Existing instances are unchanged.
+To leave default reservations available for other workloads, set a single empty ID in the `OCINodeClass` and allow `on-demand` in the NodePool.
+
+```yaml
+spec:
+  capacityReservationConfigs:
+    - capacityReservationId: ""
+```
+
+Keep the quotes. Do not combine this entry with another ID or filter. The empty ID creates no reserved offerings. It also applies when spot falls back to on-demand. Preemptible launches omit the ID. A selected reserved offering uses its resolved OCID as shown above.
+
+When OCI assigns a default to an on-demand placement, the provider records the assignment in the new NodeClaim's `oci.oraclecloud.com/default-capacity-reservation-id` annotation and counts the slot against that reservation. The NodeClaim keeps the `on-demand` capacity type. Changing the NodeClass to opt out can cause nodes using a reservation to drift.
 
 ### Burstable instances (flex shapes)
 

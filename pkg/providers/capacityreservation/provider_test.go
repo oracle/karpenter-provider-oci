@@ -80,6 +80,12 @@ func TestProvider_ResolveCapacityReservations(t *testing.T) {
 		}
 		_, err := provider.ResolveCapacityReservations(ctx, cfgs)
 		require.ErrorContains(t, err, "must be the only reservation config")
+		cfgs[0], cfgs[1] = cfgs[1], cfgs[0]
+		_, err = provider.ResolveCapacityReservations(ctx, cfgs)
+		require.ErrorContains(t, err, "must be the only reservation config")
+		cfgs[0] = &v1beta1.CapacityReservationConfig{CapacityReservationFilter: &v1beta1.OciResourceSelectorTerm{}}
+		_, err = provider.ResolveCapacityReservations(ctx, cfgs)
+		require.ErrorContains(t, err, "must be the only reservation config")
 	})
 
 	t.Run("error if both id & selector are set", func(t *testing.T) {
@@ -134,6 +140,14 @@ func TestProvider_MarkCapacityReservationUsedAndReleased(t *testing.T) {
 		provider.MarkCapacityReservationReleased(instance)
 		assert.NotNil(t, provider.usageMap[id])
 		assert.True(t, provider.usageMap[id].lastCommit.Before(time.Now().Add(1*time.Second)))
+	})
+
+	t.Run("empty capacity reservation id", func(t *testing.T) {
+		provider := fakeProviderWithCompute(nil)
+		instance := &ocicore.Instance{CapacityReservationId: lo.ToPtr("")}
+		provider.MarkCapacityReservationUsed(instance)
+		provider.MarkCapacityReservationReleased(instance)
+		require.Empty(t, provider.usageMap)
 	})
 
 	t.Run("nil capacity reservation id", func(t *testing.T) {

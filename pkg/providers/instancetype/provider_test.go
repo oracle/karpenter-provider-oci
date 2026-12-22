@@ -1607,6 +1607,19 @@ func TestSetOfferings_Prices(t *testing.T) {
 			},
 		},
 		{
+			name:        "opting out keeps spot and on-demand offerings",
+			preemptible: true,
+			taints:      []v1.Taint{preemptibleTaintNoSchedule},
+			nodeClass: &ociv1beta1.OCINodeClass{Spec: ociv1beta1.OCINodeClassSpec{
+				CapacityReservationConfigs: []*ociv1beta1.CapacityReservationConfig{{CapacityReservationId: lo.ToPtr("")}},
+			}},
+			reservationSource: capacityreservation.NewProvider(context.Background(), nil, ""),
+			wantPrices: map[string]float64{
+				corev1.CapacityTypeOnDemand: basePrice,
+				corev1.CapacityTypeSpot:     basePrice * spotPriceFactor,
+			},
+		},
+		{
 			name:        "spot is absent without required taint",
 			preemptible: true,
 			nodeClass:   &ociv1beta1.OCINodeClass{},

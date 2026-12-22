@@ -39,19 +39,26 @@ func TestCapacityReservationDrift(t *testing.T) {
 		configured []string
 		actual     *string
 		drifted    bool
+		defaultID  string
 	}{
-		{"first allowed reservation", []string{a, b, c}, []string{a, b, c}, lo.ToPtr(a), false},
-		{"second allowed reservation", []string{a, b, c}, []string{a, b, c}, lo.ToPtr(b), false},
-		{"third allowed reservation", []string{a, b, c}, []string{a, b, c}, lo.ToPtr(c), false},
-		{"configured reservation outside requirement", []string{a, b}, []string{a, b, c}, lo.ToPtr(c), true},
-		{"actual reservation removed from configuration", []string{a, b, c}, []string{a, b}, lo.ToPtr(c), true},
-		{"other allowed reservation removed from configuration", []string{a, b, c}, []string{b, c}, lo.ToPtr(c), false},
-		{"all reservation configuration removed", []string{a, b, c}, nil, lo.ToPtr(c), true},
-		{"no configured reservation satisfies requirement", []string{a}, []string{b}, lo.ToPtr(b), true},
-		{"missing actual reservation", []string{a, b, c}, []string{a, b, c}, nil, true},
-		{"single matching reservation", []string{b}, []string{b}, lo.ToPtr(b), false},
-		{"unreserved instance", nil, nil, nil, false},
-		{"unexpected reserved instance", nil, nil, lo.ToPtr(b), true},
+		{"first allowed reservation", []string{a, b, c}, []string{a, b, c}, lo.ToPtr(a), false, ""},
+		{"second allowed reservation", []string{a, b, c}, []string{a, b, c}, lo.ToPtr(b), false, ""},
+		{"third allowed reservation", []string{a, b, c}, []string{a, b, c}, lo.ToPtr(c), false, ""},
+		{"configured reservation outside requirement", []string{a, b}, []string{a, b, c}, lo.ToPtr(c), true, ""},
+		{"actual reservation removed from configuration", []string{a, b, c}, []string{a, b}, lo.ToPtr(c), true, ""},
+		{"other allowed reservation removed from configuration", []string{a, b, c}, []string{b, c}, lo.ToPtr(c), false, ""},
+		{"all reservation configuration removed", []string{a, b, c}, nil, lo.ToPtr(c), true, ""},
+		{"no configured reservation satisfies requirement", []string{a}, []string{b}, lo.ToPtr(b), true, ""},
+		{"missing actual reservation", []string{a, b, c}, []string{a, b, c}, nil, true, ""},
+		{"single matching reservation", []string{b}, []string{b}, lo.ToPtr(b), false, ""},
+		{"unreserved instance", nil, nil, nil, false, ""},
+		{"unexpected reserved instance", nil, nil, lo.ToPtr(b), true, ""},
+		{"empty response ID", nil, []string{""}, lo.ToPtr(""), false, ""},
+		{"automatic default", nil, nil, lo.ToPtr(b), false, b},
+		{"lost default assignment", nil, nil, nil, true, b},
+		{"changed default assignment", nil, nil, lo.ToPtr(c), true, b},
+		{"opt out after automatic assignment", nil, []string{""}, lo.ToPtr(b), true, b},
+		{"named requirement takes precedence", []string{a}, []string{a}, lo.ToPtr(b), true, b},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -69,6 +76,14 @@ func TestCapacityReservationDrift(t *testing.T) {
 			}
 			nodeClaim := testNodeClaim(nodeClass.Name)
 			nodeClaim.Labels[corev1.LabelInstanceTypeStable] = testShapeA
+			if tc.defaultID != "" {
+				nodeClaim.Annotations = map[string]string{v1beta1.DefaultReservationAnnotation: tc.defaultID}
+				if len(tc.allowed) == 0 {
+					nodeClaim.Spec.Requirements = append(nodeClaim.Spec.Requirements, v1.NodeSelectorRequirementWithMinValues{
+						Key: v1beta1.ReservationIDLabel, Operator: corev1.NodeSelectorOpDoesNotExist,
+					})
+				}
+			}
 			if len(tc.allowed) > 0 {
 				values := lo.Map(tc.allowed, func(id string, _ int) string {
 					return capacityreservation.OcidToLabelValue(id)

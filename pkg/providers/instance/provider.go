@@ -242,7 +242,8 @@ func (p *DefaultProvider) LaunchInstance(ctx context.Context,
 
 	// Omitting the ID lets OCI use the availability domain's default reservation.
 	// Keep the opt-out on the request so placement and accounting still see no reservation.
-	if capacityType == corev1.CapacityTypeOnDemand && launchRequest.CapacityReservationId == nil {
+	if capacityType == corev1.CapacityTypeOnDemand && launchRequest.CapacityReservationId == nil &&
+		nodeClass.Spec.OptsOutOfDefaultReservation() {
 		launchRequest.CapacityReservationId = lo.ToPtr("")
 	}
 
@@ -817,7 +818,7 @@ func getCapacityTypeFromInstance(instance *ocicore.Instance) string {
 		return corev1.CapacityTypeSpot
 	}
 
-	if instance.CapacityReservationId != nil {
+	if lo.FromPtr(instance.CapacityReservationId) != "" {
 		return corev1.CapacityTypeReserved
 	}
 

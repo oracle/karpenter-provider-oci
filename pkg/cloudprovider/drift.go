@@ -62,7 +62,7 @@ func IsInstanceDrifted(d *InstanceDesiredState, i *ocicore.Instance) (cloudprovi
 	}
 
 	if len(d.CapacityReservationIds) == 0 {
-		if i.CapacityReservationId != nil {
+		if lo.FromPtr(i.CapacityReservationId) != "" {
 			return CapacityReservationMismatch, nil
 		}
 	} else if i.CapacityReservationId == nil || !lo.Contains(d.CapacityReservationIds, *i.CapacityReservationId) {

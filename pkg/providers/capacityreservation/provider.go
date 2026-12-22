@@ -58,20 +58,22 @@ func (p *DefaultProvider) ResolveCapacityReservations(ctx context.Context,
 		return nil, errors.New("no capacityReservationConfig specified")
 	}
 
-	capRes := make([]ResolveResult, 0)
+	// Validate the entire list before doing any lookups, regardless of selector order.
 	for _, cfg := range capacityReservationConfigs {
-		if cfg.CapacityReservationId != nil && cfg.CapacityReservationFilter != nil {
+		if cfg == nil || (cfg.CapacityReservationId == nil) == (cfg.CapacityReservationFilter == nil) {
 			return nil, InvalidCapacityReservationConfigError
 		}
-
-		if cfg.CapacityReservationId != nil {
-			// An explicit empty ID opts out of default reservations and has no OCID to resolve.
-			if *cfg.CapacityReservationId == "" {
-				if len(capacityReservationConfigs) != 1 {
-					return nil, errors.New("an empty capacityReservationId must be the only reservation config")
-				}
-				return nil, nil
+		if cfg.CapacityReservationId != nil && *cfg.CapacityReservationId == "" {
+			if len(capacityReservationConfigs) != 1 {
+				return nil, errors.New("an empty capacityReservationId must be the only reservation config")
 			}
+			return nil, nil
+		}
+	}
+
+	capRes := make([]ResolveResult, 0)
+	for _, cfg := range capacityReservationConfigs {
+		if cfg.CapacityReservationId != nil {
 			c, err := p.getCapacityReservation(ctx, *cfg.CapacityReservationId)
 			if err != nil {
 				return capRes, err
@@ -104,7 +106,7 @@ func (p *DefaultProvider) ResolveCapacityReservations(ctx context.Context,
 }
 
 func (p *DefaultProvider) MarkCapacityReservationUsed(instance *ocicore.Instance) {
-	if instance.CapacityReservationId == nil {
+	if lo.FromPtr(instance.CapacityReservationId) == "" {
 		return
 	}
 
@@ -112,7 +114,7 @@ func (p *DefaultProvider) MarkCapacityReservationUsed(instance *ocicore.Instance
 }
 
 func (p *DefaultProvider) MarkCapacityReservationReleased(instance *ocicore.Instance) {
-	if instance.CapacityReservationId == nil {
+	if lo.FromPtr(instance.CapacityReservationId) == "" {
 		return
 	}
 

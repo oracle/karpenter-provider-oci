@@ -855,6 +855,37 @@ var _ = Describe("CloudProvider Unit Tests", func() {
 			Expect(cloudprovider.IsInsufficientCapacityError(err)).To(BeTrue())
 		})
 
+		It("accounts for an OCI default without changing the on-demand offering", func() {
+			const id = "default-reservation"
+			instanceA.Requirements.Add(scheduling.NewRequirement(v1beta1.ReservationIDLabel,
+				corev1.NodeSelectorOpIn, "other-reservation"))
+			var used []string
+			cp := newUnitTestCloudProvider(unitTestCloudProviderOptions{
+				kubeClient:    kubeClient,
+				instanceTypes: []*instancetype.OciInstanceType{instanceA},
+				instanceProvider: &FakeInstanceProvider{
+					LaunchInstanceFn: func(_ context.Context, _ *v1.NodeClaim, _ *v1beta1.OCINodeClass,
+						it *instancetype.OciInstanceType, _ *image.ImageResolveResult, _ *network.NetworkResolveResult,
+						_ *kms.KmsKeyResolveResult, proposal *placement.Proposal) (*instance.InstanceInfo, error) {
+						Expect(proposal.CapacityReservationId).To(BeNil())
+						i := testInstanceWithShape(it.Shape, "pool-a")
+						i.CapacityReservationId = lo.ToPtr(id)
+						return &instance.InstanceInfo{Instance: i}, nil
+					},
+				},
+				capacityReservationProvider: &FakeCapacityReservationProvider{
+					MarkUsedFn: func(i *ocicore.Instance) { used = append(used, *i.CapacityReservationId) },
+				},
+			})
+
+			created, err := cp.Create(ctx, nodeClaim)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(created.Labels[v1.CapacityTypeLabelKey]).To(Equal(v1.CapacityTypeOnDemand))
+			Expect(created.Labels).ToNot(HaveKey(v1beta1.ReservationIDLabel))
+			Expect(created.Annotations[v1beta1.DefaultReservationAnnotation]).To(Equal(id))
+			Expect(used).To(Equal([]string{id}))
+		})
+
 		It("filters CPU manufacturer requirements before launch", func() {
 			const key = "oci.oraclecloud.com/instance-cpu-manufacturer"
 			amd := testInstanceType("VM.Standard.E6.Flex", 30)

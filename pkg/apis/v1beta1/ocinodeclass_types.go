@@ -303,6 +303,13 @@ type NetworkConfig struct {
 	SecondaryVnicConfigs []*SecondaryVnicConfig `json:"secondaryVnicConfigs"`
 }
 
+// OptsOutOfDefaultReservation reports whether the sole selector is an explicit empty ID.
+func (s *OCINodeClassSpec) OptsOutOfDefaultReservation() bool {
+	configs := s.CapacityReservationConfigs
+	return len(configs) == 1 && configs[0] != nil && configs[0].CapacityReservationFilter == nil &&
+		configs[0].CapacityReservationId != nil && *configs[0].CapacityReservationId == ""
+}
+
 // CapacityReservationConfig define reference to a capacity reservation
 // +kubebuilder:validation:XValidation:message="must specify exactly one of ['capacityReservationFilter', 'capacityReservationId']",rule="has(self.capacityReservationId) && !has(self.capacityReservationFilter) || !has(self.capacityReservationId) && has(self.capacityReservationFilter)"
 type CapacityReservationConfig struct {

@@ -230,6 +230,12 @@ func platformInputBytes(t *testing.T, input interface{}) []byte {
 
 // A Compute error and subsequent retry must preserve every requested setting and the complete wire body.
 func TestProvider_LaunchInstance_PlatformConfigFailurePreservesRequest(t *testing.T) {
+	t.Run("omitted", func(t *testing.T) { checkPlatformRetry(t, false) })
+	t.Run("explicit opt-out", func(t *testing.T) { checkPlatformRetry(t, true) })
+}
+
+func checkPlatformRetry(t *testing.T, optOut bool) {
+	t.Helper()
 	p, fc, snapshots := platformLaunchProvider(t)
 	computeErr := errors.New("injected Compute failure")
 	fc.OnLaunch = func(
@@ -239,6 +245,9 @@ func TestProvider_LaunchInstance_PlatformConfigFailurePreservesRequest(t *testin
 		return ocicore.LaunchInstanceResponse{}, computeErr
 	}
 	nodeClass := minimalNodeClass()
+	if optOut {
+		nodeClass.Spec.CapacityReservationConfigs = []*v1beta1.CapacityReservationConfig{{CapacityReservationId: lo.ToPtr("")}}
+	}
 	nodeClass.Spec.PlatformConfig = completePlatformRequest()
 	claim := minimalNodeClaim()
 	proposal := minimalPlacement()
@@ -252,7 +261,11 @@ func TestProvider_LaunchInstance_PlatformConfigFailurePreservesRequest(t *testin
 		require.ErrorIs(t, err, computeErr)
 		body := platformSnapshot(t, snapshots, attempt)
 		require.JSONEq(t, completePlatformJSON, string(body["platformConfig"]))
-		require.Equal(t, `""`, string(body["capacityReservationId"]))
+		if optOut {
+			require.Equal(t, `""`, string(body["capacityReservationId"]))
+		} else {
+			require.NotContains(t, body, "capacityReservationId")
+		}
 		require.NotContains(t, body, "preemptibleInstanceConfig")
 		require.Equal(t, classBefore, platformInputBytes(t, nodeClass))
 		require.Equal(t, proposalBefore, platformInputBytes(t, proposal))
