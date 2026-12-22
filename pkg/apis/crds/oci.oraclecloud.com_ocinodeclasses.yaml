@@ -105,7 +105,8 @@ spec:
                           'freeformTags', 'definedTags']
                         rule: has(self.displayName) || has(self.freeformTags) || has(self.definedTags)
                     capacityReservationId:
-                      description: CapacityReservation ocid
+                      description: Reservation OCID. An empty string opts out and
+                        must be the only entry.
                       type: string
                   type: object
                   x-kubernetes-validations:

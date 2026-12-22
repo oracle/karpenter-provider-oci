@@ -59,6 +59,35 @@ func TestProvider_ResolveCapacityReservations(t *testing.T) {
 		assert.Equal(t, id, res[0].Ocid)
 	})
 
+	t.Run("empty ID opts out without a reservation lookup", func(t *testing.T) {
+		fc := &fakes.FakeCompute{}
+		fc.OnGetComputeCapacityReservation = func(context.Context,
+			ocicore.GetComputeCapacityReservationRequest) (ocicore.GetComputeCapacityReservationResponse, error) {
+			return ocicore.GetComputeCapacityReservationResponse{}, errors.New("unexpected reservation lookup")
+		}
+		provider := fakeProviderWithCompute(fc)
+		cfgs := []*v1beta1.CapacityReservationConfig{{CapacityReservationId: lo.ToPtr("")}}
+		res, err := provider.ResolveCapacityReservations(ctx, cfgs)
+		require.NoError(t, err)
+		require.Empty(t, res)
+	})
+
+	t.Run("rejects an opt-out combined with a reservation", func(t *testing.T) {
+		provider := fakeProviderWithCompute(nil)
+		cfgs := []*v1beta1.CapacityReservationConfig{
+			{CapacityReservationId: lo.ToPtr("")},
+			{CapacityReservationId: lo.ToPtr("ocid1.capacityreservation.oc1..reservation")},
+		}
+		_, err := provider.ResolveCapacityReservations(ctx, cfgs)
+		require.ErrorContains(t, err, "must be the only reservation config")
+		cfgs[0], cfgs[1] = cfgs[1], cfgs[0]
+		_, err = provider.ResolveCapacityReservations(ctx, cfgs)
+		require.ErrorContains(t, err, "must be the only reservation config")
+		cfgs[0] = &v1beta1.CapacityReservationConfig{CapacityReservationFilter: &v1beta1.OciResourceSelectorTerm{}}
+		_, err = provider.ResolveCapacityReservations(ctx, cfgs)
+		require.ErrorContains(t, err, "must be the only reservation config")
+	})
+
 	t.Run("error if both id & selector are set", func(t *testing.T) {
 		id := "foo"
 		selector := &v1beta1.OciResourceSelectorTerm{}
@@ -111,6 +140,14 @@ func TestProvider_MarkCapacityReservationUsedAndReleased(t *testing.T) {
 		provider.MarkCapacityReservationReleased(instance)
 		assert.NotNil(t, provider.usageMap[id])
 		assert.True(t, provider.usageMap[id].lastCommit.Before(time.Now().Add(1*time.Second)))
+	})
+
+	t.Run("empty capacity reservation id", func(t *testing.T) {
+		provider := fakeProviderWithCompute(nil)
+		instance := &ocicore.Instance{CapacityReservationId: lo.ToPtr("")}
+		provider.MarkCapacityReservationUsed(instance)
+		provider.MarkCapacityReservationReleased(instance)
+		require.Empty(t, provider.usageMap)
 	})
 
 	t.Run("nil capacity reservation id", func(t *testing.T) {

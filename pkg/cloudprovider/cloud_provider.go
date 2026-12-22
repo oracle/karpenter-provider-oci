@@ -187,6 +187,7 @@ func (c *CloudProvider) Create(ctx context.Context, nodeClaim *corev1.NodeClaim)
 
 	var inst *instance.InstanceInfo
 	var selectedInstanceType *instancetype.OciInstanceType
+	var defaultReservationID string
 	// track whether any launch attempt failed because of a skippable capacity exhaustion
 	// (host-capacity shortage or service-limit/compartment-quota) so we can surface an
 	// InsufficientCapacityError (which triggers NodeClaim deletion + reschedule) once all
@@ -214,6 +215,10 @@ func (c *CloudProvider) Create(ctx context.Context, nodeClaim *corev1.NodeClaim)
 				}
 
 				inst = i
+				if proposal.CapacityReservationId == nil && !nodeClass.Spec.OptsOutOfDefaultReservation() &&
+					i.Instance.PreemptibleInstanceConfig == nil {
+					defaultReservationID = lo.FromPtr(i.Instance.CapacityReservationId)
+				}
 				return nil
 			})
 
@@ -252,7 +257,7 @@ func (c *CloudProvider) Create(ctx context.Context, nodeClaim *corev1.NodeClaim)
 	}
 
 	c.placementProvider.InstanceFound(nodeClaim.Labels[corev1.NodePoolLabelKey], inst.Instance)
-	if inst.Instance.CapacityReservationId != nil {
+	if lo.FromPtr(inst.Instance.CapacityReservationId) != "" {
 		c.capacityReservationProvider.MarkCapacityReservationUsed(inst.Instance)
 	}
 
@@ -276,6 +281,13 @@ func (c *CloudProvider) Create(ctx context.Context, nodeClaim *corev1.NodeClaim)
 		nodeClaim.Annotations = make(map[string]string)
 	}
 
+	// OCI can assign a default to an on-demand offering. Preserve the scheduling
+	// decision and remember the exact assignment for drift checks.
+	if defaultReservationID != "" {
+		nodeClaim.Labels[corev1.CapacityTypeLabelKey] = corev1.CapacityTypeOnDemand
+		delete(nodeClaim.Labels, ociv1beta1.ReservationIDLabel)
+		nodeClaim.Annotations[ociv1beta1.DefaultReservationAnnotation] = defaultReservationID
+	}
 	nodeClaim.Annotations[ociv1beta1.NodeClassHash] = utils.HashNodeClassSpec(nodeClass)
 	nodeClaim.Annotations[ociv1beta1.NodeClassHashVersion] = ociv1beta1.OCINodeClassHashVersion
 	return nodeClaim, nil
@@ -662,7 +674,7 @@ func (c *CloudProvider) Delete(ctx context.Context, nc *corev1.NodeClaim) error 
 		// conservative as delete may be timed out in the first try but success before next delete call,
 		// thus this is unreachable block which slow down capacity reservation release, be noticed
 		// it will self-heal as capacity reservation cache refresh.
-		if i.Instance.CapacityReservationId != nil {
+		if lo.FromPtr(i.Instance.CapacityReservationId) != "" {
 			c.capacityReservationProvider.MarkCapacityReservationReleased(i.Instance)
 		}
 	}
@@ -708,8 +720,9 @@ func (c *CloudProvider) IsDrifted(ctx context.Context, nodeClaim *corev1.NodeCla
 	}
 
 	scheduleRequirements := scheduling.NewNodeSelectorRequirementsWithMinValues(nodeClaim.Spec.Requirements...)
-	if scheduleRequirements.Has(ociv1beta1.ReservationIDLabel) {
-		capResLabelValues := scheduleRequirements.Get(ociv1beta1.ReservationIDLabel).Values()
+	reservationReq := scheduleRequirements.Get(ociv1beta1.ReservationIDLabel)
+	if scheduleRequirements.Has(ociv1beta1.ReservationIDLabel) &&
+		reservationReq.Operator() != v1.NodeSelectorOpDoesNotExist {
 
 		// this can happen when nodeClaim is created with reserved capacity but then capacity reservation
 		// config is removed later
@@ -724,7 +737,7 @@ func (c *CloudProvider) IsDrifted(ctx context.Context, nodeClaim *corev1.NodeCla
 		}
 
 		for _, capRes := range capReservations {
-			if lo.Contains(capResLabelValues, capacityreservation.OcidToLabelValue(capRes.Ocid)) {
+			if reservationReq.Has(capacityreservation.OcidToLabelValue(capRes.Ocid)) {
 				desiredInstanceState.CapacityReservationIds = append(desiredInstanceState.CapacityReservationIds, capRes.Ocid)
 			}
 		}
@@ -732,6 +745,9 @@ func (c *CloudProvider) IsDrifted(ctx context.Context, nodeClaim *corev1.NodeCla
 		if len(desiredInstanceState.CapacityReservationIds) == 0 {
 			return CapacityReservationMismatch, nil
 		}
+	} else if id := nodeClaim.Annotations[ociv1beta1.DefaultReservationAnnotation]; id != "" &&
+		!nodeClass.Spec.OptsOutOfDefaultReservation() {
+		desiredInstanceState.CapacityReservationIds = []string{id}
 	}
 
 	// ------ 0. NodeClass static field hash not matching NodeClaim hash or hash version are not matching --------
