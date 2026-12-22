@@ -851,6 +851,103 @@ func TestFinalizeRequirements(t *testing.T) {
 	assert.Equal(t, "linux", it.Requirements.Get(v1.LabelOSStable).Any())
 }
 
+func TestCPUManufacturer(t *testing.T) {
+	tests := []struct {
+		name        string
+		description *string
+		want        string
+	}{
+		{"AMD", lo.ToPtr("2.7 GHz AMD EPYC™ 9J45 (Turin)"), "amd"},
+		{"Intel", lo.ToPtr("2.6 GHz Intel® Xeon® Platinum 8358 (Ice Lake)"), "intel"},
+		{"Ampere", lo.ToPtr("3.0 GHz Ampere® Altra™"), "ampere"},
+		{"Ampere aliases and mixed case", lo.ToPtr("aMpErE® AmpereOne-M™"), "ampere"},
+		{"AmpereOne on its own", lo.ToPtr("AmpereOne-M™"), "ampere"},
+		{"AMD or Intel", lo.ToPtr("AMD or Intel"), ""},
+		{"Intel or AMD", lo.ToPtr("Intel or AMD"), ""},
+		{"missing", nil, ""},
+		{"empty", lo.ToPtr(""), ""},
+		{"whitespace", lo.ToPtr(" \t "), ""},
+		{"architecture name", lo.ToPtr("AMD64"), ""},
+		{"unrecognized vendor", lo.ToPtr("NVIDIA Grace"), ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, cpuManufacturer(tc.description))
+		})
+	}
+}
+
+func TestFinalizeRequirements_CPUManufacturer(t *testing.T) {
+	const key = "oci.oraclecloud.com/instance-cpu-manufacturer"
+	assert.True(t, corev1.WellKnownLabels.Has(key))
+
+	selectors := []*scheduling.Requirement{
+		scheduling.NewRequirement(key, v1.NodeSelectorOpIn, "amd"),
+		scheduling.NewRequirement(key, v1.NodeSelectorOpExists),
+		scheduling.NewRequirement(key, v1.NodeSelectorOpNotIn, "amd"),
+		scheduling.NewRequirement(key, v1.NodeSelectorOpDoesNotExist),
+	}
+
+	for _, tc := range []struct {
+		name         string
+		shape        ocicore.Shape
+		manufacturer string
+		matches      [4]bool // In, Exists, NotIn, DoesNotExist
+	}{
+		{
+			name: "AMD Flex",
+			shape: ocicore.Shape{Shape: lo.ToPtr("VM.Standard.E6.Flex"), IsFlexible: lo.ToPtr(true),
+				ProcessorDescription: lo.ToPtr("AMD EPYC")},
+			manufacturer: "amd",
+			matches:      [4]bool{true, true, false, false},
+		},
+		{
+			name: "Intel CPU with NVIDIA GPU",
+			shape: ocicore.Shape{Shape: lo.ToPtr("BM.GPU.H100.8"), IsFlexible: lo.ToPtr(false),
+				ProcessorDescription: lo.ToPtr("Intel Xeon"), GpuDescription: lo.ToPtr("NVIDIA H100"), Gpus: lo.ToPtr(8)},
+			manufacturer: "intel",
+			matches:      [4]bool{false, true, true, false},
+		},
+		{
+			name: "generic x86 with ambiguous metadata",
+			shape: ocicore.Shape{Shape: lo.ToPtr("VM.Standard.x86.Generic"), IsFlexible: lo.ToPtr(true),
+				ProcessorDescription: lo.ToPtr(
+					"Either an Intel or an AMD processor. " +
+						"VM.Standard2 processor generation or later (Intel) and VM.Standard.E3 processor generation or later (AMD)",
+				)},
+			matches: [4]bool{false, false, true, true},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &DefaultProvider{region: "phx"}
+			it := &OciInstanceType{
+				InstanceType: cloudprovider.InstanceType{Name: *tc.shape.Shape, Overhead: &cloudprovider.InstanceTypeOverhead{}},
+				Shape:        *tc.shape.Shape,
+			}
+			p.finalizeRequirements(it, &ShapeAndAd{Shape: &tc.shape, Ads: []string{"tenancy:PHX-AD-1"}})
+			require.True(t, it.Requirements.Has(key), "every shape must have an explicit manufacturer requirement")
+
+			for i, selector := range selectors {
+				reqs := scheduling.NewRequirements(selector)
+				assert.Equal(t, tc.matches[i], it.Requirements.Intersects(reqs) == nil, "scheduling with %s", selector)
+				assert.Equal(t, tc.matches[i], reqs.IsCompatible(it.Requirements, scheduling.AllowUndefinedWellKnownLabels),
+					"launch with %s", selector)
+			}
+
+			claim := &corev1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{}}}
+			DecorateNodeClaimByInstanceType(claim, it)
+			if tc.manufacturer == "" {
+				assert.Equal(t, v1.NodeSelectorOpDoesNotExist, it.Requirements.Get(key).Operator())
+				assert.NotContains(t, claim.Labels, key)
+			} else {
+				assert.Equal(t, v1.NodeSelectorOpIn, it.Requirements.Get(key).Operator())
+				assert.Equal(t, []string{tc.manufacturer}, it.Requirements.Get(key).Values())
+				assert.Equal(t, tc.manufacturer, claim.Labels[key])
+			}
+		})
+	}
+}
+
 func TestPods_DefaultAndOverrides(t *testing.T) {
 	// Default when kubelet config is nil -> 110
 	q := pods(2, &ociv1beta1.OCINodeClass{}, ipV4SingleStack)
@@ -1107,10 +1204,11 @@ func TestListInstanceTypes_CoversMakeInstanceTypesAndDecorate(t *testing.T) {
 		shapeAdMap: map[string]*ShapeAndAd{
 			"VM.Standard.E4.Flex": {
 				Shape: &ocicore.Shape{
-					Shape:       lo.ToPtr("VM.Standard.E4.Flex"),
-					IsFlexible:  lo.ToPtr(true),
-					Ocpus:       lo.ToPtr(float32(8)),
-					MemoryInGBs: lo.ToPtr(float32(64)),
+					Shape:                lo.ToPtr("VM.Standard.E4.Flex"),
+					ProcessorDescription: lo.ToPtr("AMD EPYC 7J13"),
+					IsFlexible:           lo.ToPtr(true),
+					Ocpus:                lo.ToPtr(float32(8)),
+					MemoryInGBs:          lo.ToPtr(float32(64)),
 					OcpuOptions: &ocicore.ShapeOcpuOptions{
 						Min: lo.ToPtr(float32(1)), Max: lo.ToPtr(float32(64)),
 					},
@@ -1128,11 +1226,12 @@ func TestListInstanceTypes_CoversMakeInstanceTypesAndDecorate(t *testing.T) {
 			},
 			"VM.Standard.E3.8": {
 				Shape: &ocicore.Shape{
-					Shape:              lo.ToPtr("VM.Standard.E3.8"),
-					IsFlexible:         lo.ToPtr(false),
-					Ocpus:              lo.ToPtr(float32(8)),
-					MemoryInGBs:        lo.ToPtr(float32(64)),
-					MaxVnicAttachments: lo.ToPtr(4),
+					Shape:                lo.ToPtr("VM.Standard.E3.8"),
+					ProcessorDescription: lo.ToPtr("AMD EPYC 7742"),
+					IsFlexible:           lo.ToPtr(false),
+					Ocpus:                lo.ToPtr(float32(8)),
+					MemoryInGBs:          lo.ToPtr(float32(64)),
+					MaxVnicAttachments:   lo.ToPtr(4),
 				},
 				Ads: []string{"tenancy:PHX-AD-1", "tenancy:PHX-AD-2"},
 			},
@@ -1191,6 +1290,8 @@ func TestListInstanceTypes_CoversMakeInstanceTypesAndDecorate(t *testing.T) {
 	// Ensure that both flexible and non-flex types are returned with offerings attached
 	var foundFlex, foundNonFlex bool
 	for _, it := range types {
+		manufacturer := it.Requirements.Get(ociv1beta1.OciInstanceCPUManufacturer)
+		assert.Equal(t, []string{"amd"}, manufacturer.Values(), it.Name)
 		if it.SupportShapeConfig {
 			foundFlex = true
 		} else {
@@ -1208,7 +1309,8 @@ func TestListInstanceTypes_CoversMakeInstanceTypesAndDecorate(t *testing.T) {
 			assert.True(t, hasEphemeral)
 		}
 	}
-	assert.True(t, foundFlex || foundNonFlex)
+	assert.True(t, foundFlex)
+	assert.True(t, foundNonFlex)
 }
 
 func TestReservedOfferingSchedulingRequirement(t *testing.T) {

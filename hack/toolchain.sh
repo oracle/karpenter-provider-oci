@@ -16,8 +16,8 @@ GOLANGCI_LINT_VERSION="v1.64.8"
 HELM_DOCS_VERSION="v1.15.1"
 SETUP_ENVTEST_VERSION="v0.25.3"
 CONTROLLER_TOOLS_VERSION="v0.23.0"
-GINKGO_VERSION="v2.35.0"
-CRDDOC_VERSION="v0.0.0-20261110032209-fcd239a4fd92"
+GINKGO_VERSION="v2.40.0"
+CRDDOC_VERSION="v0.0.0-20261214193824-e045bf3cf55b"
 
 main() {
     case "${1:-install}" in
@@ -88,27 +88,30 @@ kubebuilder() {
 }
 
 latest_go_version() {
-    local module="$1"
-    local version
+    local module="$1" pinned="${2:-}"
+    local project_go versions version go_mod required_go
 
-    version="$(GOFLAGS=-mod=mod go list -m -versions "${module}" |
-        awk '{ for (i = 2; i <= NF; i++) if ($i ~ /^v[0-9]+([.][0-9]+){2}$/) latest = $i } END { if (latest) print latest; else exit 1 }')" || {
-        echo "Error: no stable semver version found for ${module}" >&2
-        return 1
-    }
-    printf '%s\n' "${version}"
-}
+    project_go="$(go list -mod=readonly -m -f '{{.GoVersion}}')" || return 1
+    if [[ -n "${pinned}" ]]; then
+        # Untagged tools only have @latest and the current pin to try.
+        versions="$(go list -mod=readonly -m -f '{{.Version}}' "${module}@latest") ${pinned}" || return 1
+    else
+        versions="$(go list -mod=readonly -m -versions "${module}" |
+            awk '{ for (i = NF; i > 1; i--) if ($i ~ /^v[0-9]+([.][0-9]+){2}$/) print $i }')" || return 1
+    fi
 
-latest_go_pseudo_version() {
-    local module="$1"
-    local version
+    # Try newest first. Go can omit .GoVersion for releases requiring a newer toolchain.
+    for version in ${versions}; do
+        go_mod="$(go list -mod=readonly -m -f '{{.GoMod}}' "${module}@${version}")" || return 1
+        required_go="$(awk '$1 == "go" { print $2; exit }' < "${go_mod}")" || return 1
+        if [[ -z "${required_go}" ]] || printf '%s\n' "${required_go}" "${project_go}" | sort -V -C; then
+            printf '%s\n' "${version}"
+            return 0
+        fi
+    done
 
-    version="$(GOFLAGS=-mod=mod go list -m -json "${module}@latest" |
-        awk -F'"' '/"Version":/ { print $4; found = 1; exit } END { exit found ? 0 : 1 }')" || {
-        echo "Error: failed to resolve latest pseudo-version for ${module}" >&2
-        return 1
-    }
-    printf '%s\n' "${version}"
+    echo "Error: no version of ${module} compatible with Go ${project_go}" >&2
+    return 1
 }
 
 latest_k8s_patch_version() {
@@ -171,10 +174,10 @@ update_versions() {
     addlicense="$(latest_go_version github.com/google/addlicense)"
     golangci_lint="$(latest_go_version github.com/golangci/golangci-lint)"
     helm_docs="$(latest_go_version github.com/norwoodj/helm-docs)"
-    setup_envtest="$(latest_go_version sigs.k8s.io/controller-runtime)"
+    setup_envtest="$(latest_go_version sigs.k8s.io/controller-runtime/tools/setup-envtest)"
     controller_tools="$(latest_go_version sigs.k8s.io/controller-tools)"
     ginkgo="$(latest_go_version github.com/onsi/ginkgo/v2)"
-    crddoc="$(latest_go_pseudo_version github.com/theunrepentantgeek/crddoc)"
+    crddoc="$(latest_go_version github.com/theunrepentantgeek/crddoc "${CRDDOC_VERSION}")"
 
     set_shell_version K8S_DOWNLOAD_VERSION "${k8s_download}"
     set_shell_version ADDLICENSE_VERSION "${addlicense}"

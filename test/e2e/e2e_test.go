@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"os/user"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -861,7 +862,11 @@ func (s *E2ETestSuite) TestSchedulingLabels() {
 		verifyFunc func(*corev1.Node, any) bool
 		expected   any
 	}{
-		{"instance-shape", corev1.LabelInstanceTypeStable, ociv1beta1.OciInstanceShape,
+		{"cpu-manufacturer-amd", corev1.LabelInstanceTypeStable, ociv1beta1.OciInstanceCPUManufacturer,
+			"amd", s.verifyInstanceCPUManufacturer, "amd"},
+		{"cpu-manufacturer-intel-drift", ociv1beta1.OciInstanceCPUManufacturer, ociv1beta1.OciInstanceCPUManufacturer,
+			"intel", s.verifyInstanceCPUManufacturer, "intel"},
+		{"instance-shape", ociv1beta1.OciInstanceCPUManufacturer, ociv1beta1.OciInstanceShape,
 			"VM.Standard.E3.Flex", s.verifyInstanceShape, "VM.Standard.E3.Flex"},
 		{"gpu-shape", ociv1beta1.OciInstanceShape, ociv1beta1.OciGpuShape, TrueStr,
 			s.verifyGPUShape, ""},
@@ -1865,6 +1870,26 @@ func (s *E2ETestSuite) verifyInstanceShape(node *corev1.Node, expectedShape any)
 	require.NoError(s.t, err, "Should be able to get instance details")
 	s.t.Logf("InstanceShape is %s, expected shape is %s", *instance.Shape, expectedShape)
 	return expectedShape == *instance.Shape
+}
+
+func (s *E2ETestSuite) verifyInstanceCPUManufacturer(node *corev1.Node, expected any) bool {
+	manufacturer := expected.(string)
+	if node.Labels[ociv1beta1.OciInstanceCPUManufacturer] != manufacturer {
+		return false
+	}
+	instance, err := s.getInstance(node)
+	if err != nil {
+		s.t.Logf("GetInstance failed for node %s: %v", node.Name, err)
+		return false
+	}
+	if instance.ShapeConfig == nil || instance.ShapeConfig.ProcessorDescription == nil {
+		s.t.Logf("OCI instance for node %s has no processor description", node.Name)
+		return false
+	}
+	description := *instance.ShapeConfig.ProcessorDescription
+	s.t.Logf("OCI shape %s CPU description is %q, expected %s", lo.FromPtr(instance.Shape), description, manufacturer)
+	matches, err := regexp.MatchString(`(?i)\b`+regexp.QuoteMeta(manufacturer)+`\b`, description)
+	return err == nil && matches
 }
 
 func (s *E2ETestSuite) verifyGPUShape(node *corev1.Node, _ any) bool {

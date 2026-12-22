@@ -1140,6 +1140,14 @@ func (p *DefaultProvider) finalizeRequirements(instanceType *OciInstanceType,
 	requirements = append(requirements, scheduling.NewRequirement(ociv1beta1.OciInstanceShape, v1.NodeSelectorOpIn,
 		instanceType.Shape))
 
+	if manufacturer := cpuManufacturer(sa.Shape.ProcessorDescription); manufacturer != "" {
+		requirements = append(requirements,
+			scheduling.NewRequirement(ociv1beta1.OciInstanceCPUManufacturer, v1.NodeSelectorOpIn, manufacturer))
+	} else {
+		requirements = append(requirements,
+			scheduling.NewRequirement(ociv1beta1.OciInstanceCPUManufacturer, v1.NodeSelectorOpDoesNotExist))
+	}
+
 	instanceType.Requirements = scheduling.NewRequirements(requirements...)
 }
 
