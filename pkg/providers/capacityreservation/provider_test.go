@@ -59,6 +59,29 @@ func TestProvider_ResolveCapacityReservations(t *testing.T) {
 		assert.Equal(t, id, res[0].Ocid)
 	})
 
+	t.Run("empty ID opts out without a reservation lookup", func(t *testing.T) {
+		fc := &fakes.FakeCompute{}
+		fc.OnGetComputeCapacityReservation = func(context.Context,
+			ocicore.GetComputeCapacityReservationRequest) (ocicore.GetComputeCapacityReservationResponse, error) {
+			return ocicore.GetComputeCapacityReservationResponse{}, errors.New("unexpected reservation lookup")
+		}
+		provider := fakeProviderWithCompute(fc)
+		cfgs := []*v1beta1.CapacityReservationConfig{{CapacityReservationId: lo.ToPtr("")}}
+		res, err := provider.ResolveCapacityReservations(ctx, cfgs)
+		require.NoError(t, err)
+		require.Empty(t, res)
+	})
+
+	t.Run("rejects an opt-out combined with a reservation", func(t *testing.T) {
+		provider := fakeProviderWithCompute(nil)
+		cfgs := []*v1beta1.CapacityReservationConfig{
+			{CapacityReservationId: lo.ToPtr("")},
+			{CapacityReservationId: lo.ToPtr("ocid1.capacityreservation.oc1..reservation")},
+		}
+		_, err := provider.ResolveCapacityReservations(ctx, cfgs)
+		require.ErrorContains(t, err, "must be the only reservation config")
+	})
+
 	t.Run("error if both id & selector are set", func(t *testing.T) {
 		id := "foo"
 		selector := &v1beta1.OciResourceSelectorTerm{}

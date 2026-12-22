@@ -69,6 +69,19 @@ var _ = Describe("Capacity Reservation Reconciler", func() {
 		Expect(found).To(BeTrue())
 	})
 
+	It("accepts an empty reservation ID without resolving a reservation", func() {
+		crTestNodeClass.Spec.CapacityReservationConfigs = []*v1beta1.CapacityReservationConfig{
+			{CapacityReservationId: lo.ToPtr("")},
+		}
+		ExpectApplied(ctx, k8sClient, &crTestNodeClass)
+		ExpectObjectReconciled(ctx, k8sClient, crController, &crTestNodeClass)
+		nc := ExpectExists(ctx, k8sClient, &crTestNodeClass)
+
+		Expect(nc.Spec.CapacityReservationConfigs[0].CapacityReservationId).To(HaveValue(Equal("")))
+		Expect(nc.StatusConditions().Get(v1beta1.ConditionTypeCapacityReservation).IsTrue()).To(BeTrue())
+		Expect(nc.Status.CapacityReservations).To(BeEmpty())
+	})
+
 	It("should set CapacityReservation condition to false if CapacityReservation not found", func() {
 		crTestNodeClass.Spec.CapacityReservationConfigs = append(crTestNodeClass.Spec.CapacityReservationConfigs,
 			&v1beta1.CapacityReservationConfig{

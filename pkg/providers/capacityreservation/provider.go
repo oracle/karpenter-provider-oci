@@ -65,6 +65,13 @@ func (p *DefaultProvider) ResolveCapacityReservations(ctx context.Context,
 		}
 
 		if cfg.CapacityReservationId != nil {
+			// An explicit empty ID opts out of default reservations and has no OCID to resolve.
+			if *cfg.CapacityReservationId == "" {
+				if len(capacityReservationConfigs) != 1 {
+					return nil, errors.New("an empty capacityReservationId must be the only reservation config")
+				}
+				return nil, nil
+			}
 			c, err := p.getCapacityReservation(ctx, *cfg.CapacityReservationId)
 			if err != nil {
 				return capRes, err

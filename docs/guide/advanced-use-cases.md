@@ -88,6 +88,12 @@ spec:
 
 KPO maps the Karpenter `reserved` capacity type to OCI **capacity reservations**. For details, see [OCI Capacity Reservations](https://docs.oracle.com/en-us/iaas/Content/Compute/Tasks/reserve-capacity.htm).
 
+#### On-demand capacity and default reservations
+
+For an on-demand NodePool, omit `spec.capacityReservationConfigs` from the OCINodeClass. KPO sends `"capacityReservationId": ""` to OCI Compute on every on-demand launch, including fallback from spot. This prevents OCI from using the availability domain's default reservation. A single entry with `capacityReservationId: ""` also opts out. Do not combine that entry with other reservation IDs or filters.
+
+If you previously relied on automatic use of a default reservation, configure it explicitly as shown above and allow `reserved` capacity in the NodePool. Existing instances are unchanged.
+
 ### Burstable instances (flex shapes)
 
 Configure `baselineOcpuUtilization` in `shapeConfigs`:

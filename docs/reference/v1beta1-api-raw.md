@@ -253,7 +253,7 @@ Used by: [OCINodeClassSpec.capacityReservationConfigs](#OCINodeClassSpec).
 | Property                  | Description                                                            | Type                                                |
 |---------------------------|------------------------------------------------------------------------|-----------------------------------------------------|
 | capacityReservationFilter | CapacityReservation filter, must match exactly one capacityReservation | [OciResourceSelectorTerm](#OciResourceSelectorTerm) |
-| capacityReservationId     | CapacityReservation ocid                                               | string                                              |
+| capacityReservationId     | Reservation OCID. An empty string opts out and must be the only entry. | string                                              |
 
 <a id="ClusterPlacementGroup"></a>ClusterPlacementGroup
 -------------------------------------------------------

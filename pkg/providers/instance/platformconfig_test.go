@@ -252,7 +252,7 @@ func TestProvider_LaunchInstance_PlatformConfigFailurePreservesRequest(t *testin
 		require.ErrorIs(t, err, computeErr)
 		body := platformSnapshot(t, snapshots, attempt)
 		require.JSONEq(t, completePlatformJSON, string(body["platformConfig"]))
-		require.NotContains(t, body, "capacityReservationId")
+		require.Equal(t, `""`, string(body["capacityReservationId"]))
 		require.NotContains(t, body, "preemptibleInstanceConfig")
 		require.Equal(t, classBefore, platformInputBytes(t, nodeClass))
 		require.Equal(t, proposalBefore, platformInputBytes(t, proposal))

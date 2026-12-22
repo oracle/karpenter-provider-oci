@@ -1148,6 +1148,37 @@ func TestProvider_LaunchInstance_RequestConstruction(t *testing.T) {
 			it, imgRes, netRes, nil, pp)
 		require.NoError(t, err)
 		require.NotNil(t, fc.LastLaunchReq.LaunchInstanceDetails.PreemptibleInstanceConfig, "expected preemptible config")
+		require.NotContains(t, launchRequestBody(t, fc.LastLaunchReq), "capacityReservationId")
+	})
+
+	t.Run("on-demand opts out of the default reservation", func(t *testing.T) {
+		claim := baseClaim.DeepCopy()
+		claim.Spec.Requirements = []corev1.NodeSelectorRequirementWithMinValues{
+			{Key: corev1.CapacityTypeLabelKey, Operator: v1.NodeSelectorOpIn, Values: []string{corev1.CapacityTypeOnDemand}},
+		}
+		it := &instancetype.OciInstanceType{Shape: testShapeE4Flex}
+		it.Offerings = cloudprovider.Offerings{makeOfferingWithCapType(corev1.CapacityTypeOnDemand)}
+
+		_, err := p.LaunchInstance(context.TODO(), claim, baseNodeClass,
+			it, imgRes, netRes, nil, pp)
+		require.NoError(t, err)
+		body := launchRequestBody(t, fc.LastLaunchReq)
+		require.Equal(t, `""`, string(body["capacityReservationId"]))
+		require.Nil(t, pp.CapacityReservationId)
+	})
+
+	t.Run("reserved placement sends the selected OCID", func(t *testing.T) {
+		proposal := minimalPlacement()
+		const id = "ocid1.capacityreservation.oc1..reservation"
+		proposal.CapacityReservationId = lo.ToPtr(id)
+		it := &instancetype.OciInstanceType{Shape: testShapeE4Flex}
+		it.Offerings = cloudprovider.Offerings{makeOfferingWithCapType(corev1.CapacityTypeReserved)}
+
+		_, err := p.LaunchInstance(context.TODO(), baseClaim, baseNodeClass,
+			it, imgRes, netRes, nil, proposal)
+		require.NoError(t, err)
+		body := launchRequestBody(t, fc.LastLaunchReq)
+		require.Equal(t, fmt.Sprintf("%q", id), string(body["capacityReservationId"]))
 	})
 
 	t.Run("on-demand fallback when spot offering is unavailable", func(t *testing.T) {
@@ -1175,6 +1206,9 @@ func TestProvider_LaunchInstance_RequestConstruction(t *testing.T) {
 		// request must not carry a preemptible (spot) config.
 		require.Nil(t, fc.LastLaunchReq.LaunchInstanceDetails.PreemptibleInstanceConfig,
 			"expected on-demand fallback (no preemptible config) when the spot offering is unavailable")
+		body := launchRequestBody(t, fc.LastLaunchReq)
+		require.Equal(t, `""`, string(body["capacityReservationId"]))
+		require.Nil(t, pp.CapacityReservationId)
 	})
 
 	t.Run("non-flexible should not set shape config", func(t *testing.T) {

@@ -306,7 +306,7 @@ type NetworkConfig struct {
 // CapacityReservationConfig define reference to a capacity reservation
 // +kubebuilder:validation:XValidation:message="must specify exactly one of ['capacityReservationFilter', 'capacityReservationId']",rule="has(self.capacityReservationId) && !has(self.capacityReservationFilter) || !has(self.capacityReservationId) && has(self.capacityReservationFilter)"
 type CapacityReservationConfig struct {
-	// CapacityReservation ocid
+	// Reservation OCID. An empty string opts out and must be the only entry.
 	// +optional
 	CapacityReservationId *string `json:"capacityReservationId,omitempty"`
 
