@@ -230,7 +230,7 @@ func TestAdFdSummary_Propose(t *testing.T) {
 			expected:    &Proposal{Ad: "AD-1", Fd: lo.ToPtr("FD-1"), tempIdentifier: "claim1"},
 		},
 		{
-			name: "multiple proposals - select lowest count AD/FD",
+			name: "multiple proposals - select lowest count AD/FD, then lowest count AD",
 			setup: func(s *adFdSummary) {
 				s.updateBy("inst1", "AD-1", "FD-1", "VM.Standard2.1", nil, nil, nil)
 				s.updateBy("inst2", "AD-1", "FD-1", "VM.Standard2.1", nil, nil, nil) // AD-1/FD-1 has 2
@@ -239,13 +239,13 @@ func TestAdFdSummary_Propose(t *testing.T) {
 			},
 			proposals: []Proposal{
 				{Ad: "AD-1", Fd: lo.ToPtr("FD-1"), tempIdentifier: "claim1"}, // count 2
-				{Ad: "AD-1", Fd: lo.ToPtr("FD-2"), tempIdentifier: "claim2"}, // count 1 - should be selected
-				{Ad: "AD-2", Fd: lo.ToPtr("FD-1"), tempIdentifier: "claim3"}, // count 1
+				{Ad: "AD-1", Fd: lo.ToPtr("FD-2"), tempIdentifier: "claim2"}, // count 1, AD-1 total 3
+				{Ad: "AD-2", Fd: lo.ToPtr("FD-1"), tempIdentifier: "claim3"}, // count 1, AD-2 total 1 - should be selected
 			},
 			shape:       "VM.Standard2.1",
 			ocpu:        lo.ToPtr(float32(2.0)),
 			memoryInGbs: lo.ToPtr(float32(16.0)),
-			expected:    &Proposal{Ad: "AD-1", Fd: lo.ToPtr("FD-2"), tempIdentifier: "claim2"},
+			expected:    &Proposal{Ad: "AD-2", Fd: lo.ToPtr("FD-1"), tempIdentifier: "claim3"},
 		},
 		{
 			name: "multiple proposals with nil FD - select lowest count AD",

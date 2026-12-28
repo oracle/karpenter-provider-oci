@@ -236,6 +236,7 @@ Notes:
 - `DoNotSchedule` is recommended when you want Karpenter to provision capacity that satisfies the spread rule.
 - Set `replicas` high enough for the number of ADs or FDs you expect the workload to use.
 - The `labelSelector` must match the pod labels, or the scheduler will not calculate skew against the intended pod set.
+- When a NodeClaim allows more than one fault domain (for example, a NodePool listing all three and no pod narrowing it), KPO launches into the NodePool's least-used allowed AD and fault domain pair first and falls back to the next allowed one if the launch fails, such as when it is out of host capacity. Without a fault domain requirement, OCI chooses the fault domain.
 - Supported scheduling labels are documented in [Scheduling Labels](scheduling-labels.md).
 
 #### Mirror cluster scheduler defaults
