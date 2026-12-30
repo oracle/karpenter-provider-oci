@@ -203,6 +203,10 @@ func TestAdFdSummary_UpdateBy(t *testing.T) {
 }
 
 func TestAdFdSummary_Propose(t *testing.T) {
+	// pin the tie break to the first least loaded proposal so the cases below are deterministic
+	defer func(orig func(int) int) { randIntN = orig }(randIntN)
+	randIntN = func(int) int { return 0 }
+
 	tests := []struct {
 		name        string
 		setup       func(*adFdSummary)

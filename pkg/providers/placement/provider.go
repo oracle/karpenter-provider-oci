@@ -10,9 +10,11 @@ package placement
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 
 	ociv1beta1 "github.com/oracle/karpenter-provider-oci/pkg/apis/v1beta1"
+	"github.com/oracle/karpenter-provider-oci/pkg/oci"
 	"github.com/oracle/karpenter-provider-oci/pkg/providers/capacityreservation"
 	"github.com/oracle/karpenter-provider-oci/pkg/providers/clusterplacementgroup"
 	"github.com/oracle/karpenter-provider-oci/pkg/providers/computecluster"
@@ -83,8 +85,8 @@ func (p *DefaultProvider) PlaceInstance(ctx context.Context,
 	claim *corev1.NodeClaim, nodeClass *ociv1beta1.OCINodeClass,
 	instanceType *instancetype.OciInstanceType,
 	placeFunc func(*Proposal) error) error {
-	eligibleOfferings := instanceType.Offerings.Available().Compatible(
-		scheduling.NewNodeSelectorRequirementsWithMinValues(claim.Spec.Requirements...))
+	claimRequirements := scheduling.NewNodeSelectorRequirementsWithMinValues(claim.Spec.Requirements...)
+	eligibleOfferings := instanceType.Offerings.Available().Compatible(claimRequirements)
 
 	if len(eligibleOfferings) == 0 {
 		return errors.New("no compatible offering")
@@ -95,10 +97,10 @@ func (p *DefaultProvider) PlaceInstance(ctx context.Context,
 		return err
 	}
 
-	nodeClaimFdRequirement, hasFdPlacementFromNodeClaim := lo.Find(claim.Spec.Requirements,
-		func(item corev1.NodeSelectorRequirementWithMinValues) bool {
-			return item.Key == ociv1beta1.OciFaultDomain
-		})
+	fdsByAd, err := p.allowedFaultDomainsByAd(ctx, claimRequirements, eligibleOfferings)
+	if err != nil {
+		return err
+	}
 
 	proposals := lo.FlatMap(eligibleOfferings, func(item *cloudprovider.Offering, _ int) []Proposal {
 		ad := utils.ZoneLabelValueToAd(item.Zone(), p.identityProvider.GetLogicalAdPrefix())
@@ -119,14 +121,22 @@ func (p *DefaultProvider) PlaceInstance(ctx context.Context,
 			}
 		}
 
-		// this should only happen when pod need be placed in a specific fd from topology spread/affinity/node selector
-		// perspective, in this case fd should pass thru to compute in proposal
-		if hasFdPlacementFromNodeClaim {
-			proposal.Fd = &nodeClaimFdRequirement.Values[0]
+		// the nodeclaim restricts fault domains: propose each allowed one so placement spreads across them, unless
+		// a capacity reservation already pinned the fd (offering compatibility guarantees that fd is allowed).
+		if allowedFds, restricted := fdsByAd[ad]; restricted && proposal.Fd == nil {
+			return lo.FlatMap(allowedFds, func(fd string, _ int) []Proposal {
+				pr := proposal
+				pr.Fd = &fd
+				return placementDecorateFunc(pr)
+			})
 		}
 
 		return placementDecorateFunc(proposal)
 	})
+
+	if len(proposals) == 0 {
+		return errors.New("no placement satisfies the nodeclaim requirements")
+	}
 
 	nodePool := claim.Labels[corev1.NodePoolLabelKey]
 
@@ -148,16 +158,21 @@ func (p *DefaultProvider) PlaceInstance(ctx context.Context,
 		}()
 
 		if err != nil {
-			if len(proposals) > 1 {
-				// drop last proposal and try next
-				proposals = proposals[1:]
-				continue
-			} else {
+			// drop the failed proposal (Propose put it first). Another fault domain of the same placement only
+			// helps when the failure was a lack of host capacity, so for any other error drop those too.
+			remaining := proposals[1:]
+			if !oci.IsNoCapacityError(err) {
+				remaining = lo.Reject(remaining, func(o Proposal, _ int) bool { return samePlacementExceptFd(o, *pr) })
+			}
+
+			if len(remaining) == 0 {
 				return err
 			}
-		} else {
-			return nil
+			proposals = remaining
+			continue
 		}
+
+		return nil
 	}
 }
 
@@ -256,4 +271,44 @@ func (p *DefaultProvider) placementDecorateFunc(ctx context.Context,
 
 		return nil
 	}, nil
+}
+
+// allowedFaultDomainsByAd returns, for each availability domain of the offerings, the fault domains the requirements
+// allow. A nil map means there is no fault domain requirement: no fault domain is proposed and OCI chooses one.
+func (p *DefaultProvider) allowedFaultDomainsByAd(ctx context.Context, requirements scheduling.Requirements,
+	offerings cloudprovider.Offerings) (map[string][]string, error) {
+	if !requirements.Has(ociv1beta1.OciFaultDomain) {
+		return nil, nil
+	}
+
+	req := requirements.Get(ociv1beta1.OciFaultDomain)
+	out := make(map[string][]string)
+	for _, offering := range offerings {
+		ad := utils.ZoneLabelValueToAd(offering.Zone(), p.identityProvider.GetLogicalAdPrefix())
+		if _, done := out[ad]; done {
+			continue
+		}
+
+		// In names the fault domains itself, so it needs no lookup.
+		if req.Operator() == v1.NodeSelectorOpIn {
+			out[ad] = req.Values()
+			continue
+		}
+
+		// NotIn, Exists and DoesNotExist are relative to the fault domains that exist, so read them from OCI.
+		fds, err := p.identityProvider.GetFaultDomains(ctx, ad)
+		if err != nil {
+			return nil, fmt.Errorf("listing fault domains of %s: %w", ad, err)
+		}
+		out[ad] = lo.Filter(fds, func(fd string, _ int) bool { return req.Has(fd) })
+	}
+
+	return out, nil
+}
+
+func samePlacementExceptFd(a, b Proposal) bool {
+	return a.Ad == b.Ad &&
+		lo.FromPtr(a.CapacityReservationId) == lo.FromPtr(b.CapacityReservationId) &&
+		lo.FromPtr(a.ClusterPlacementGroupId) == lo.FromPtr(b.ClusterPlacementGroupId) &&
+		lo.FromPtr(a.ComputeClusterId) == lo.FromPtr(b.ComputeClusterId)
 }

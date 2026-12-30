@@ -131,6 +131,27 @@ func IsOutOfHostCapacity(err error) bool {
 	return strings.Contains(err.Error(), OutOfHostCapacity)
 }
 
+// NoCapacityError reports that a launch found no host capacity for its placement, so a different placement may
+// still succeed.
+type NoCapacityError struct {
+}
+
+func (e NoCapacityError) Error() string {
+	return "No Capacity"
+}
+
+func IsNoCapacityError(err error) bool {
+	if err == nil {
+		return false
+	}
+
+	if _, ok := err.(NoCapacityError); ok {
+		return true
+	}
+
+	return IsOutOfHostCapacity(err)
+}
+
 // IsServiceLimitExceeded returns true when the error is an OCI service-limit or
 // compartment-quota failure (HTTP 400 LimitExceeded/QuotaExceeded). Matching is
 // code-based rather than message-based to avoid false positives.

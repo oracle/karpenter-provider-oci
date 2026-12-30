@@ -8,7 +8,7 @@
 package placement
 
 import (
-	"sort"
+	"math/rand/v2"
 	"sync"
 
 	"github.com/oracle/karpenter-provider-oci/pkg/providers/capacityreservation"
@@ -75,6 +75,9 @@ func (a *adFdSummary) updateBy(instanceId, ad, fd, shape string, capacityReserva
 	}
 }
 
+// randIntN picks the tie break in Propose; tests replace it to make the pick deterministic.
+var randIntN = rand.IntN
+
 func (a *adFdSummary) Propose(proposals []Proposal, shape string, ocpu, memoryInGbs *float32) *Proposal {
 	if len(proposals) == 0 {
 		return nil
@@ -83,10 +86,13 @@ func (a *adFdSummary) Propose(proposals []Proposal, shape string, ocpu, memoryIn
 	a.mutex.Lock()
 	defer a.mutex.Unlock()
 
-	sort.Slice(proposals, func(i, j int) bool {
-		return a.instanceCountForAdFd(proposals[i].Ad, proposals[i].Fd) <
-			a.instanceCountForAdFd(proposals[j].Ad, proposals[j].Fd)
-	})
+	// pick uniformly at random among the least loaded proposals, then move the pick to the front: the caller drops
+	// proposals[0] when the launch fails.
+	counts := lo.Map(proposals, func(pr Proposal, _ int) int64 { return a.instanceCountForAdFd(pr.Ad, pr.Fd) })
+	minCount := lo.Min(counts)
+	leastLoaded := lo.Filter(lo.Range(len(proposals)), func(i int, _ int) bool { return counts[i] == minCount })
+	chosen := leastLoaded[randIntN(len(leastLoaded))]
+	proposals[0], proposals[chosen] = proposals[chosen], proposals[0]
 
 	p := proposals[0]
 	a.updateBy(p.tempIdentifier, p.Ad, lo.FromPtr(p.Fd), shape, p.CapacityReservationId, ocpu, memoryInGbs)

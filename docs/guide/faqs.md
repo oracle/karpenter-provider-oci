@@ -184,6 +184,8 @@ spec:
         - FAULT-DOMAIN-3
 ```
 
+Karpenter launches each node in the least-used allowed fault domain of the NodePool and breaks ties at random, so nodes spread across these fault domains even without a topology spread constraint. `NotIn` and `Exists` also work: for example, `NotIn: [FAULT-DOMAIN-1]` uses every other fault domain that OCI reports for the AD.
+
 Then spread replicas evenly across those three fault domains:
 
 ```yaml
