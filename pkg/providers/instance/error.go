@@ -9,23 +9,10 @@ package instance
 
 import "github.com/oracle/karpenter-provider-oci/pkg/oci"
 
-type NoCapacityError struct {
-}
-
-func (e NoCapacityError) Error() string {
-	return "No Capacity"
-}
+type NoCapacityError = oci.NoCapacityError
 
 func IsNoCapacityError(err error) bool {
-	if err == nil {
-		return false
-	}
-
-	if _, ok := err.(NoCapacityError); ok {
-		return true
-	}
-
-	return oci.IsOutOfHostCapacity(err)
+	return oci.IsNoCapacityError(err)
 }
 
 // IsSkippableLaunchError returns true for launch failures that should be skipped

@@ -257,6 +257,14 @@ func (i *rateLimitedIdentityClient) ListAvailabilityDomains(ctx context.Context,
 		})
 }
 
+func (i *rateLimitedIdentityClient) ListFaultDomains(ctx context.Context,
+	req ociidentity.ListFaultDomainsRequest) (ociidentity.ListFaultDomainsResponse, error) {
+	return callWithReadLimit(ctx, i.limiter, "ListFaultDomains", req,
+		func() (ociidentity.ListFaultDomainsResponse, error) {
+			return i.inner.ListFaultDomains(ctx, req)
+		})
+}
+
 func (w *rateLimitedWorkRequestClient) GetWorkRequest(ctx context.Context,
 	req ociwr.GetWorkRequestRequest) (ociwr.GetWorkRequestResponse, error) {
 	return callWithReadLimit(ctx, w.limiter, "GetWorkRequest", req, func() (ociwr.GetWorkRequestResponse, error) {

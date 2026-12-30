@@ -30,10 +30,12 @@ type FakeIdentity struct {
 	// Counters
 	GetCompartmentCount          Counter
 	ListAvailabilityDomainsCount Counter
+	ListFaultDomainsCount        Counter
 
 	// Optional hook funcs (if set, they override canned behavior)
 	OnGetCompartment          func(context.Context, ociidentity.GetCompartmentRequest) (ociidentity.GetCompartmentResponse, error)
 	OnListAvailabilityDomains func(context.Context, ociidentity.ListAvailabilityDomainsRequest) (ociidentity.ListAvailabilityDomainsResponse, error)
+	OnListFaultDomains        func(context.Context, ociidentity.ListFaultDomainsRequest) (ociidentity.ListFaultDomainsResponse, error)
 }
 
 // NewFakeIdentity creates a fake identity client with canned compartment hierarchy
@@ -116,4 +118,24 @@ func (f *FakeIdentity) ListAvailabilityDomains(ctx context.Context,
 	}
 
 	return f.listADResp, nil
+}
+
+// ListFaultDomains returns FAULT-DOMAIN-1..3 for any availability domain unless OnListFaultDomains is set.
+func (f *FakeIdentity) ListFaultDomains(ctx context.Context,
+	request ociidentity.ListFaultDomainsRequest) (ociidentity.ListFaultDomainsResponse, error) {
+	f.ListFaultDomainsCount.Inc()
+	if f.OnListFaultDomains != nil {
+		return f.OnListFaultDomains(ctx, request)
+	}
+
+	return FaultDomainsResponse(*request.AvailabilityDomain, "FAULT-DOMAIN-1", "FAULT-DOMAIN-2", "FAULT-DOMAIN-3"), nil
+}
+
+// FaultDomainsResponse builds a ListFaultDomains response holding the named fault domains of an availability domain.
+func FaultDomainsResponse(ad string, names ...string) ociidentity.ListFaultDomainsResponse {
+	return ociidentity.ListFaultDomainsResponse{
+		Items: lo.Map(names, func(name string, _ int) ociidentity.FaultDomain {
+			return ociidentity.FaultDomain{Name: lo.ToPtr(name), AvailabilityDomain: lo.ToPtr(ad)}
+		}),
+	}
 }

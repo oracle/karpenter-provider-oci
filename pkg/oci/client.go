@@ -60,6 +60,7 @@ type VirtualNetworkClient interface {
 type IdentityClient interface {
 	GetCompartment(ctx context.Context, request ociidentity.GetCompartmentRequest) (response ociidentity.GetCompartmentResponse, err error)
 	ListAvailabilityDomains(ctx context.Context, request ociidentity.ListAvailabilityDomainsRequest) (response ociidentity.ListAvailabilityDomainsResponse, err error)
+	ListFaultDomains(ctx context.Context, request ociidentity.ListFaultDomainsRequest) (response ociidentity.ListFaultDomainsResponse, err error)
 }
 
 // nolint:lll
@@ -450,6 +451,14 @@ func (o *Client) ListAvailabilityDomains(ctx context.Context, request ociidentit
 	return decorate(ctx, "ListAvailabilityDomains", request, func() (
 		ociidentity.ListAvailabilityDomainsResponse, error) {
 		return o.Identity.ListAvailabilityDomains(ctx, request)
+	})
+}
+
+func (o *Client) ListFaultDomains(ctx context.Context, request ociidentity.ListFaultDomainsRequest) (
+	response ociidentity.ListFaultDomainsResponse, err error) {
+	return decorate(ctx, "ListFaultDomains", request, func() (
+		ociidentity.ListFaultDomainsResponse, error) {
+		return o.Identity.ListFaultDomains(ctx, request)
 	})
 }
 

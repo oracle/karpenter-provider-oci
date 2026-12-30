@@ -15,6 +15,7 @@ import (
 	"github.com/oracle/karpenter-provider-oci/pkg/fakes"
 	ociidentity "github.com/oracle/oci-go-sdk/v65/identity"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 const clusterCompId = "ocid1.compartment.oc1..cluster123"
@@ -228,4 +229,50 @@ func TestGetLogicalAdPrefix(t *testing.T) {
 
 	prefix := provider.GetLogicalAdPrefix()
 	assert.Equal(t, "PHX", prefix)
+}
+
+func TestGetFaultDomains_ReadsFromOCIAndCachesPerAD(t *testing.T) {
+	ctx := context.Background()
+	fakeIdentity := fakes.NewFakeIdentity()
+	fakeIdentity.OnListFaultDomains = func(_ context.Context, req ociidentity.ListFaultDomainsRequest) (
+		ociidentity.ListFaultDomainsResponse, error) {
+		return fakes.FaultDomainsResponse(*req.AvailabilityDomain, "FAULT-DOMAIN-1", "FAULT-DOMAIN-2",
+			"FAULT-DOMAIN-3", "FAULT-DOMAIN-4"), nil
+	}
+	p, err := NewProvider(ctx, "ocid1.compartment.oc1..cluster123", fakeIdentity)
+	require.NoError(t, err)
+
+	for i := 0; i < 3; i++ {
+		fds, err := p.GetFaultDomains(ctx, "PHX:AD-1")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"FAULT-DOMAIN-1", "FAULT-DOMAIN-2", "FAULT-DOMAIN-3", "FAULT-DOMAIN-4"}, fds)
+	}
+	assert.Equal(t, 1, fakeIdentity.ListFaultDomainsCount.Get())
+
+	_, err = p.GetFaultDomains(ctx, "PHX:AD-2")
+	require.NoError(t, err)
+	assert.Equal(t, 2, fakeIdentity.ListFaultDomainsCount.Get(), "each AD is listed separately")
+}
+
+func TestGetFaultDomains_FailureIsNotCached(t *testing.T) {
+	ctx := context.Background()
+	fakeIdentity := fakes.NewFakeIdentity()
+	fail := true
+	fakeIdentity.OnListFaultDomains = func(_ context.Context, req ociidentity.ListFaultDomainsRequest) (
+		ociidentity.ListFaultDomainsResponse, error) {
+		if fail {
+			return ociidentity.ListFaultDomainsResponse{}, errors.New("unavailable")
+		}
+		return fakes.FaultDomainsResponse(*req.AvailabilityDomain, "FAULT-DOMAIN-1"), nil
+	}
+	p, err := NewProvider(ctx, "ocid1.compartment.oc1..cluster123", fakeIdentity)
+	require.NoError(t, err)
+
+	_, err = p.GetFaultDomains(ctx, "PHX:AD-1")
+	assert.Error(t, err)
+
+	fail = false
+	fds, err := p.GetFaultDomains(ctx, "PHX:AD-1")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"FAULT-DOMAIN-1"}, fds)
 }

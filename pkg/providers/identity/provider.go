@@ -14,12 +14,14 @@ import (
 	"github.com/oracle/karpenter-provider-oci/pkg/oci"
 	"github.com/oracle/karpenter-provider-oci/pkg/utils"
 	ociidentity "github.com/oracle/oci-go-sdk/v65/identity"
+	"github.com/samber/lo"
 )
 
 type Provider interface {
 	GetAdMap() map[string]string
 	ResolveCompartment(ctx context.Context, compartmentOcid string) (*ociidentity.Compartment, error)
 	GetLogicalAdPrefix() string
+	GetFaultDomains(ctx context.Context, ad string) ([]string, error)
 }
 
 type DefaultProvider struct {
@@ -28,6 +30,7 @@ type DefaultProvider struct {
 	clusterCompartmentId string
 	logicalAdPrefix      string
 	compartmentCache     *cache.GetOrLoadCache[*ociidentity.Compartment]
+	faultDomainCache     *cache.GetOrLoadCache[[]string]
 }
 
 func NewProvider(ctx context.Context, clusterCompartmentId string,
@@ -36,6 +39,7 @@ func NewProvider(ctx context.Context, clusterCompartmentId string,
 		identityClient:       identityClient,
 		clusterCompartmentId: clusterCompartmentId,
 		compartmentCache:     cache.NewDefaultGetOrLoadCache[*ociidentity.Compartment](),
+		faultDomainCache:     cache.NewGetOrLoadCache[[]string](cache.LongTTL, cache.DefaultCleanupInterval),
 		adMap:                make(map[string]string),
 	}
 
@@ -92,4 +96,22 @@ func (p *DefaultProvider) ResolveCompartment(ctx context.Context,
 
 func (p *DefaultProvider) GetLogicalAdPrefix() string {
 	return p.logicalAdPrefix
+}
+
+// GetFaultDomains returns the fault domain names of an availability domain, read from OCI and cached per AD.
+// A failed lookup is not cached.
+func (p *DefaultProvider) GetFaultDomains(ctx context.Context, ad string) ([]string, error) {
+	return p.faultDomainCache.GetOrLoad(ctx, ad, func(c context.Context, key string) ([]string, error) {
+		resp, err := p.identityClient.ListFaultDomains(c, ociidentity.ListFaultDomainsRequest{
+			CompartmentId:      &p.clusterCompartmentId,
+			AvailabilityDomain: &key,
+		})
+		if err != nil {
+			return nil, err
+		}
+
+		return lo.FilterMap(resp.Items, func(fd ociidentity.FaultDomain, _ int) (string, bool) {
+			return lo.FromPtr(fd.Name), fd.Name != nil
+		}), nil
+	})
 }
